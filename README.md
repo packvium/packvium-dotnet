@@ -9,13 +9,14 @@ return identical results at the same version; Rust and JavaScript return a valid
 above the objective floor. Every release is checked against the reference engine, the Python
 package `packvium`, byte for byte.
 
-> **Version 1.7.0.** This release corresponds to Packvium 1.7.0 in the other languages, and
-> it was checked against the 1.7.0 conformance corpus: every packing request, every commerce case,
+> **Version 1.8.0.** This release corresponds to Packvium 1.8.0 in the other languages, and
+> it was checked against the 1.8.0 conformance corpus: every packing request, every commerce case,
 > every execution plan, every operator-lock scenario, every operational-artifact case, every
 > malformed-request case, every plan-revision case, every case that pins the
-> unsupported-placements warning or an unpacked reason, and every result-validation case.
+> unsupported-placements warning or an unpacked reason, every objective-bound case, and every
+> result-validation case.
 > Field names, status codes and the objective vector stay the same for all of 1.x.
-> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.7.0/docs/GUARANTEES.md)
+> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.8.0/docs/GUARANTEES.md)
 > before relying on a result.
 
 ## Contents
@@ -25,6 +26,7 @@ package `packvium`, byte for byte.
 - [Packing with domain objects](#packing-with-domain-objects)
 - [The JSON request API](#the-json-request-api)
 - [Constraints and objectives](#constraints-and-objectives)
+- [Optimality: the lower bound and the gap](#optimality-the-lower-bound-and-the-gap)
 - [Boxes cut to measure, flat bags and stacking groups](#boxes-cut-to-measure-flat-bags-and-stacking-groups)
 - [Validating a result](#validating-a-result)
 - [Commerce](#commerce)
@@ -45,7 +47,7 @@ package `packvium`, byte for byte.
 ## Install
 
 ```bash
-dotnet add package Packvium --version 1.7.0
+dotnet add package Packvium --version 1.8.0
 ```
 
 The package targets **.NET 8** (`net8.0`) and **.NET 10** (`net10.0`), and has no runtime
@@ -251,6 +253,75 @@ var restricted = new Packer(PackingConfig.Balanced(timeLimitMs: 60_000),
     new ExtensionRegistry([new FragileHeightLimit(Length.Parse("400 mm"))])).Pack(items, containers);
 ```
 
+## Optimality: the lower bound and the gap
+
+Under the `default` and `lowest_cost` objectives every packed result, and every entry of its
+`alternatives`, states a lower bound on its score in `optimality.lower_bound`: in the result's
+own score order, the least score any packing that obeys the request's rules can have. It is
+worked out from the request alone (counts, volumes, weights, payloads, item limits, inventory
+and costs, with the geometry relaxed away), once per pack and before any solver runs, over
+every instance including fixed placements, so it never depends on which solver won or on the
+clock.
+
+- A result whose score equals the whole bound is **proven optimal** for the rules this library
+  models: `status` is `optimal` and `optimality.code` is `proven_optimal`. This is the only way a
+  result becomes `optimal`.
+- Otherwise `lower_bound` runs through the first position the score misses, and three more
+  fields describe the miss: `gap_key` is that position, `absolute_gap` the score minus the
+  bound there, and `relative_gap` `{"numerator": absolute_gap, "denominator": bound}`, unreduced,
+  left out when the bound there is 0. The gap is an upper limit on what a longer search could
+  gain on that key, not a claim that the gain exists.
+- The bound is **withheld**, and the result carries only `optimality.code`, for any other
+  objective, a custom `ISolutionScorer`, a request with a made-to-measure container, or one whose
+  sums pass the bound's declared ceiling, and on an `infeasible` or `invalid_result` answer. The
+  pack still answers.
+
+```csharp
+using Packvium.Serialization;
+
+var request = JsonReader.Parse("""
+    {"items": [{"id": "box", "quantity": 8, "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+     "containers": [{"id": "carton", "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
+    """);
+var result = JsonApi.PackFromJson(request);
+
+Console.WriteLine(PythonJson.Dumps(result.Require("status"), sortKeys: true));      // "optimal"
+Console.WriteLine(PythonJson.Dumps(result.Require("optimality"), sortKeys: true));
+// {"code":"proven_optimal","lower_bound":[0,1,0,0,1000000]}
+```
+
+On a `PackingResult` the same fields are attributes of `Optimality`, present only when stated:
+`lower_bound` is an `ImmutableArray<long>`, `gap_key` and `absolute_gap` are `long`, and
+`relative_gap` is a `RelativeGap(Numerator, Denominator)`:
+
+```csharp
+using System.Collections.Immutable;
+
+var packed = new Packer(PackingConfig.Balanced()).Pack(
+    [new Item("book", Dimensions.Mm("210", "140", "30"), quantity: 4)],
+    [new Container("box", Dimensions.Mm("400", "300", "250"))]);
+var stated = packed.Optimality.Attributes.ToDictionary(attribute => attribute.Key, attribute => attribute.Value);
+
+Console.WriteLine($"{packed.Status.Value()} {packed.Optimality.Code}");           // feasible not_proven
+if (stated.TryGetValue("lower_bound", out var bound))
+{
+    Console.WriteLine($"lower bound [{string.Join(", ", (ImmutableArray<long>)bound)}]");
+}                                                                                  // lower bound [0, 1, 0, 882400, 117600]
+if (stated.TryGetValue("gap_key", out var key))
+{
+    Console.WriteLine($"misses score[{key}] by {stated["absolute_gap"]}");         // misses score[4] by 722400
+}
+if (stated.TryGetValue("relative_gap", out var gap) && gap is RelativeGap ratio)
+{
+    Console.WriteLine($"relative gap {ratio.Numerator}/{ratio.Denominator}");      // relative gap 722400/117600
+}
+```
+
+Here the four books fill the box's volume as well as any packing can, so the score meets the
+bound on every key up to the stack height, the fifth: the books stand 722400 ppm of the box's
+height taller than their volume spread over its floor would. Under `maximum_volume` the same
+pack states no bound and is `feasible` with `not_proven`.
+
 ## Boxes cut to measure, flat bags and stacking groups
 
 A **made-to-measure** container is an on-demand box machine. Its `InnerDimensions` is the
@@ -306,7 +377,16 @@ ships. It takes a request and a result as JSON documents, from this package or a
 engine, recomputes units, geometry, support and load from first principles, and returns the
 issues it finds, each a `ResultIssue` with a `Code` and a `Detail` the same in every engine. An
 empty list means the result is valid. A result that is not the contract's shape is refused with
-`MalformedResultException`, whose `Kind` is `contract` or `shape`.
+`MalformedResultException`, whose `Kind` is `contract` or `shape`; a request whose boolean field
+holds anything but `true`, `false` or `null`, or whose `units` is not an object or names an
+unknown length unit, is a `contract` refusal naming the field.
+
+The validator recomputes the optimality lower bound from the request with its own copy of the
+formulas. A stated `lower_bound` or gap that disagrees is `optimality_bound_mismatch` or
+`optimality_gap_mismatch`, a score below the bound is `score_below_bound`, and
+`proven_optimal` without an attained bound is `unproven_optimality_claim`; `status: optimal` is
+accepted only for a complete result that attains the bound. A result that states no
+`lower_bound` makes no claim and stays valid.
 
 ```csharp
 using Packvium.Serialization;
@@ -635,7 +715,11 @@ The same input and seed always give the same result, on every machine and every 
 - **The clock only stops a search.** Its only effect is the time limit you set. When you need
   byte-identical results under truncation too, set an effort budget instead
   (`configuration.effort_budget`); the examples set a generous 60-second limit as a safety
-  fuse, so a busy machine cannot cut a solve short.
+  fuse, so a busy machine cannot cut a solve short. Under an effort budget the time limit is
+  only that fuse: every portfolio start may use all the time left, and
+  `effort_limit_reached` means the budget refused work the search still had, so a start that
+  finishes on exactly its budget is `complete`. No `algorithm.metrics` counter ends above its
+  limit. Read `termination.any_start_truncated` when an answer must not depend on the budget.
 - **Checked answers.** An independent validator checks every solution again, with logic
   separate from the search, and every item that was not placed comes back with a reason code
   and the level of proof behind it.
@@ -643,23 +727,24 @@ The same input and seed always give the same result, on every machine and every 
 ## Guarantees
 
 The guarantees are the same as in every Packvium engine, and
-[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.7.0/docs/GUARANTEES.md)
+[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.8.0/docs/GUARANTEES.md)
 states them. Every release of this package is checked against the shared Packvium conformance
 corpus for that version, which lives outside this repository:
 
-- **Packing.** All 451 packing requests with a recorded answer give the reference engine's
-  result byte for byte in canonical form, and all 12 requests that must be refused are refused
-  with the expected message.
-- **Everything built from a result.** The execution plan of every one of those 451 results,
-  all 472 operational-artifact cases (JSON, CSV and HTML, or the expected error code), all 102
+- **Packing.** All 457 packing requests with a recorded answer give the reference engine's
+  result byte for byte in canonical form, the optimality bound and gap included, and all 12
+  requests that must be refused are refused with the expected message. Every case of the shared
+  objective-bound scene gives its bound.
+- **Everything built from a result.** The execution plan of every one of those 457 results,
+  all 478 operational-artifact cases (JSON, CSV and HTML, or the expected error code), all 102
   plan-revision cases and all six operator-lock cases give the reference engine's bytes.
-- **Requests and commerce.** All 207 malformed requests are refused with the reference engine's
+- **Requests and commerce.** All 238 malformed requests are refused with the reference engine's
   code, reason, field and message, built as JSON and, wherever objects can hold them, as
   objects, and all 55 commerce cases give its answer.
 - **Warnings and reasons.** The 3 cases that pin the unsupported-placements warning and the 12
   that pin an unpacked reason give the expected warning and reasons.
 - **Result validation.** `ResultValidation.Validate` gives the reference validator's issues, or
-  its refusal, on every one of the 5451 pairs of the shared validation suite.
+  its refusal, on every one of the 5554 pairs of the shared validation suite.
 
 In this repository, `dotnet test` runs the unit tests, the CLI tests and every example; the
 tests that need the conformance corpus skip and say why.
@@ -681,7 +766,7 @@ conformance corpus reaches:
 ## Versioning
 
 The package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and each
-version matches the Packvium release of the same number: 1.7.0 here passes the 1.7.0
+version matches the Packvium release of the same number: 1.8.0 here passes the 1.8.0
 conformance corpus. The request and result formats, status codes and the objective vector are
 frozen for all of 1.x. What changed in each release is in the
 [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md).

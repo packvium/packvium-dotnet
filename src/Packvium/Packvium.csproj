@@ -2,7 +2,7 @@
   <PropertyGroup>
     <RootNamespace>Packvium</RootNamespace>
     <AssemblyName>Packvium</AssemblyName>
-    <Version>1.7.0</Version>
+    <Version>1.8.0</Version>
 
     <PackageId>Packvium</PackageId>
     <Authors>Anton Kara</Authors>
@@ -12,7 +12,7 @@
     <RepositoryUrl>https://github.com/packvium/packvium-dotnet</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>bin-packing;3d-bin-packing;cartonization;container-loading;pallet;packing;logistics;shipping;deterministic</PackageTags>
+    <PackageTags>bin-packing;3d-bin-packing;cartonization;container-loading;pallet;packing;logistics;shipping;deterministic;box-packing;load-planning</PackageTags>
 
     <!-- The doc file ships so IntelliSense shows the summaries written on the public types and
          solvers. CS1591 (a public member with no comment) is not raised: 638 members are

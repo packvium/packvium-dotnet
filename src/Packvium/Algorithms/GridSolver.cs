@@ -62,8 +62,12 @@ public sealed class GridSolver : ISingleContainerSolver
         }
         var clearance = config.Clearance.Ticks;
         var nestingTicks = prototype.NestingHeight?.Ticks ?? 0;
+        // The fast path counts the whole lattice in one step, so it is taken only when the budget
+        // covers it; otherwise the per-item loop places the same lattice one counted item at a
+        // time and stops on the limit, never past it.
         if (total > 0 && !config.RequirePlacementCoordinates && nestingTicks == 0
-            && items.Take(total).Select(item => item.Item.Id).Distinct().Count() == 1)
+            && items.Take(total).Select(item => item.Item.Id).Distinct().Count() == 1
+            && deadline.EffortRoom(stats, total, total, 1))
         {
             var summary = new LatticeSummary(prototype.Id, layout.Rotation, layout.Physical, layout.Envelope, layout.Nx,
                 layout.Ny, layout.LayerStep, clearance, total, prototype.Weight.Ticks);

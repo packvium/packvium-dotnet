@@ -24,8 +24,9 @@ internal static class Validator
                 throw MalformedResultException.ContractBreak($"result is missing {PyFormat.StringRepr(key)}");
             }
         }
-        var unit = Json.Text(Json.Get(Json.Get(request, "units", Json.EmptyObject), "length", new JsonString("mm")), "units.length");
+        var unit = RequestSpecs.LengthUnit(request);
         var configuration = Json.Get(request, "configuration", Json.EmptyObject);
+        var coordinatesRequired = RequestSpecs.Flag(configuration, "require_placement_coordinates", true, "configuration");
         var clearance = TickUnits.ToTicks(Json.Get(configuration, "clearance", new JsonInteger(0)), unit, TickUnits.Length);
         var globalSupport = TickUnits.RatioOf(Json.Get(configuration, "minimum_support_ratio", new JsonInteger(0)));
         var items = RequestSpecs.Items(request, unit);
@@ -33,7 +34,7 @@ internal static class Validator
 
         var issues = new List<ResultIssue>();
         var lattice = new RequestContext(items, containers, clearance, []);
-        var validated = Lattice.Materialize(request, result, lattice, issues);
+        var validated = Lattice.Materialize(coordinatesRequired, result, lattice, issues);
         Accounting.CheckStructure(validated, issues);
         Facts.CheckAlgorithmMetrics(validated, issues);
         Facts.CheckEffortBudget(request, validated, issues);
@@ -48,7 +49,8 @@ internal static class Validator
         RequestRules.CheckFixedPlacements(request, validated, unit, issues);
         RequestRules.CheckGroups(request, validated, issues);
         RequestRules.CheckSolverSelection(request, validated, issues);
-        ObjectiveCheck.Check(request, validated, context, fabricated, issues);
+        var score = ObjectiveCheck.Check(request, validated, context, fabricated, issues);
+        Bound.Check(request, validated, items, containers, score, issues);
         return issues;
     }
 

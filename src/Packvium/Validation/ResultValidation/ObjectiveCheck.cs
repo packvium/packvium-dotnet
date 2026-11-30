@@ -14,8 +14,8 @@ namespace Packvium.Validation.ResultChecks;
 /// </summary>
 internal static class ObjectiveCheck
 {
-    /// <summary>O(containers · placements + unpacked + item types).</summary>
-    public static void Check(JsonValue request, JsonValue result, RequestContext context, Ordered<ContainerSpec> fabricated, List<ResultIssue> issues)
+    /// <summary>The reported score, after checking it against the recomputed one. O(containers · placements + unpacked + item types).</summary>
+    public static ImmutableArray<BigInteger> Check(JsonValue request, JsonValue result, RequestContext context, Ordered<ContainerSpec> fabricated, List<ResultIssue> issues)
     {
         var configuration = Json.Get(request, "configuration", Json.EmptyObject);
         var selected = Json.Get(configuration, "objective", new JsonString("default"));
@@ -34,6 +34,7 @@ internal static class ObjectiveCheck
         {
             issues.Add(Issues.Of("score_mismatch", $"reported {PyFormat.IntList(reported)}, recomputed {PyFormat.IntList(recomputed)}"));
         }
+        return reported;
     }
 
     private static ImmutableArray<BigInteger> Objective(JsonValue result, RequestContext context, Ordered<ContainerSpec> fabricated, JsonValue name,

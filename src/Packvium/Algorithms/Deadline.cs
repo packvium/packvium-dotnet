@@ -38,6 +38,13 @@ public sealed class SearchStats
 /// effort budget is read against a live <see cref="SearchStats"/>, so <see cref="Expired"/>
 /// trips on whichever bound -- time or counted work -- is hit first. Only the counted bound is
 /// reproducible; the clock is a latency safety cutoff.
+/// <para>
+/// A spent budget answers true to a poll, and that poll is a search refusing further work: the
+/// deadline records it (<see cref="EffortStopped"/>), so the effort flag says the budget stopped
+/// the search, not that a counter equals its limit afterwards. A search that used exactly its
+/// budget and finished was not stopped. Code asking afterwards whether a search was cut reads
+/// <see cref="Stopped"/>, which records nothing.
+/// </para>
 /// </summary>
 public sealed class Deadline
 {
@@ -66,9 +73,31 @@ public sealed class Deadline
 
     public long RemainingNs => LimitNs - (clock() - Started);
 
+    /// <summary>Per-solve state: set once a poll found the effort budget spent and the search stopped there.</summary>
+    public bool EffortStopped { get; private set; }
+
+    /// <summary>Whether the budget is spent; a query that records nothing.</summary>
     public bool EffortExceeded => effortBudget is not null && stats is not null && stats.Exceeds(effortBudget);
 
-    public bool Expired => EffortExceeded || RemainingNs <= 0;
+    /// <summary>Whether the search was cut, by the effort budget at a poll or by the clock; records nothing.</summary>
+    public bool Stopped => EffortStopped || RemainingNs <= 0;
+
+    /// <summary>A poll: whether the search must stop here, recording a stop by the effort budget.</summary>
+    public bool Expired => EffortStops() || RemainingNs <= 0;
+
+    /// <summary>
+    /// Whether the effort budget stops the search at this poll, recording that it did. Only a
+    /// caller about to do more work asks: asking is refusing it.
+    /// </summary>
+    public bool EffortStops()
+    {
+        if (!EffortExceeded)
+        {
+            return false;
+        }
+        EffortStopped = true;
+        return true;
+    }
 
     public Deadline Slice(long parts)
     {
@@ -84,6 +113,29 @@ public sealed class Deadline
     /// </summary>
     public long? SearchNodeCeiling(SearchStats counted) =>
         effortBudget?.MaxSearchNodes is { } nodes && ReferenceEquals(stats, counted) ? nodes : null;
+
+    /// <summary>
+    /// The <c>PlacementsAttempted</c> and <c>CandidatesEvaluated</c> values of <paramref name="counted"/> at
+    /// which the budget stops a search, null for a counter no limit reads. A scan compares a counter
+    /// with its ceiling before each step, so the counter never passes its limit. O(1).
+    /// </summary>
+    public (long? Attempts, long? Candidates) PlacementCeilings(SearchStats counted) =>
+        effortBudget is not null && ReferenceEquals(stats, counted)
+            ? (effortBudget.MaxPlacementAttempts, effortBudget.MaxCandidatesEvaluated)
+            : (null, null);
+
+    /// <summary>
+    /// Whether the budget leaves room for <paramref name="candidates"/>, <paramref name="placements"/>
+    /// and <paramref name="nodes"/> more counted steps on <paramref name="counted"/>, so a solver that
+    /// counts a run of steps at once never passes a limit; a query that records nothing. O(1).
+    /// </summary>
+    public bool EffortRoom(SearchStats counted, long candidates, long placements, long nodes) =>
+        effortBudget is null || !ReferenceEquals(stats, counted)
+        || ((effortBudget.MaxCandidatesEvaluated is not { } candidateLimit
+             || counted.CandidatesEvaluated + candidates <= candidateLimit)
+            && (effortBudget.MaxPlacementAttempts is not { } attemptLimit
+                || counted.PlacementsAttempted + placements <= attemptLimit)
+            && (effortBudget.MaxSearchNodes is not { } nodeLimit || counted.SearchNodesExpanded + nodes <= nodeLimit));
 
     /// <summary>Bind an effort budget to one start's own stats, keeping the same time bound.</summary>
     public Deadline WithEffort(EffortBudget? budget, SearchStats startStats) =>

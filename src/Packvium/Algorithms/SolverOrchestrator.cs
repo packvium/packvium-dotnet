@@ -13,9 +13,9 @@ public sealed class UnknownSolverException(string message) : ArgumentException(m
 
 /// <summary>
 /// The Portfolio / Chain of Responsibility: runs every (solver, item order) start under one
-/// deadline and returns all of their answers for the packer to rank. Sequential; each start
-/// gets an even slice of what remains, and a start that proves a single-type lattice complete
-/// ends the portfolio early.
+/// deadline and returns all of their answers for the packer to rank. Sequential; without an
+/// effort budget each start gets an even slice of what remains, under one each start may use all
+/// of it, and a start that proves a single-type lattice complete ends the portfolio early.
 /// </summary>
 public sealed class SolverOrchestrator(
     IReadOnlyList<IPlacementConstraint>? customConstraints = null,
@@ -193,9 +193,6 @@ public sealed class SolverOrchestrator(
     private static string Signature(IEnumerable<ItemInstance> order) =>
         string.Join("\u0000", order.Select(item => item.Id));
 
-    /// <summary>Lattice nodes the block start of <c>fast</c> and <c>balanced</c> may enumerate per mode.</summary>
-    private const long BlockStartNodeLimit = 100_000;
-
     /// <summary>
     /// Beam width and candidates per item for the <c>best:beam</c> refinement of a winning late-type
     /// ordering. Other refinements keep the profile's width.
@@ -230,7 +227,7 @@ public sealed class SolverOrchestrator(
             // One enumeration, the one the objective ranks by: fast is latency-bound.
             modes = config.RanksByVolume ? ["volume"] : ["count"];
         }
-        var solver = new HomogeneousBlockSolver(modes: modes, nodeLimit: BlockStartNodeLimit);
+        var solver = new HomogeneousBlockSolver(modes: modes, nodeLimit: HomogeneousBlockSolver.StartNodeLimit);
         return containers.IsEmpty || !containers.All(container => solver.Supports(container, items, config)) ? null : solver;
     }
 
@@ -291,20 +288,11 @@ public sealed class SolverOrchestrator(
                 start = refined;
             }
             var stats = new SearchStats();
-            var budget = deadline.Slice(starts.Count - position);
-            if (effortBudget is not null)
-            {
-                budget = budget.WithEffort(effortBudget, stats);
-            }
+            var budget = StartBudget(deadline, effortBudget, stats, starts.Count - position);
             var startConfig = StartConfig(start.OrderName, config);
             var outcome = AcrossContainers(start.Solver, start.Order, containers, startConfig, stats, budget, preloaded);
-            var effortReached = budget.EffortExceeded;
-            var wallReached = outcome.Reached && budget.RemainingNs <= 0;
-            var unpacked = effortReached
-                ? [.. outcome.Unpacked.Select(item => item.Reason == "time_limit"
-                    ? new UnpackedItem(item.Instance, "effort_limit", item.Details)
-                    : item)]
-                : outcome.Unpacked;
+            var (wallReached, effortReached) = LimitsReached(outcome.Reached, budget.EffortStopped, budget.RemainingNs);
+            var unpacked = EffortLimited(outcome.Unpacked, effortReached);
             var startId = $"{start.Solver.Name}:{start.OrderName}";
             results.Add(new RawSolution(startId, outcome.Packed, unpacked, stats, wallReached, effortReached,
                 outcome.Exhaustive));
@@ -326,6 +314,35 @@ public sealed class SolverOrchestrator(
     /// neighbourhood still carries <c>:late_</c> in its name, yet searches wide, at most
     /// <see cref="LateTypeRefinementWidth"/>.
     /// </summary>
+    /// <summary>
+    /// The deadline one start runs under. Without an effort budget each start gets an even share
+    /// of what is left, so a slow start cannot starve the rest. Under one the clock is only the
+    /// request's fuse: every start gets all that is left, and the clock stops the search only as a
+    /// whole, so the portfolio-wide deadline and <c>time_limit_reached</c> say it did. A slice would
+    /// let a start the clock cut lose quietly, making a budgeted answer depend on the machine's speed.
+    /// </summary>
+    private static Deadline StartBudget(Deadline deadline, EffortBudget? effortBudget, SearchStats stats,
+        int startsLeft) =>
+        effortBudget is null ? deadline.Slice(startsLeft) : deadline.WithEffort(effortBudget, stats);
+
+    /// <summary>
+    /// Which limit cut a start, the wall clock or the effort budget: at most one, and only for a
+    /// start that was cut. The effort budget is named only when a poll found it spent and the
+    /// search stopped there, not when a finished start used exactly its budget.
+    /// </summary>
+    private static (bool Wall, bool Effort) LimitsReached(bool reached, bool effortStopped, long remainingNs)
+    {
+        var effort = reached && effortStopped;
+        return (reached && !effort && remainingNs <= 0, effort);
+    }
+
+    private static ImmutableArray<UnpackedItem> EffortLimited(ImmutableArray<UnpackedItem> unpacked, bool effortReached) =>
+        effortReached
+            ? [.. unpacked.Select(item => item.Reason == "time_limit"
+                ? new UnpackedItem(item.Instance, "effort_limit", item.Details)
+                : item)]
+            : unpacked;
+
     private static PackingConfig StartConfig(string orderName, PackingConfig config)
     {
         var beam = orderName.EndsWith(":beam", StringComparison.Ordinal);
@@ -852,6 +869,7 @@ public sealed class SolverOrchestrator(
         var (initial, reached) = opened;
         List<Plan> beam = reached ? [] : [initial];
         var incumbent = initial;
+        var incumbentScore = ScorePlan(incumbent.Packed, incumbent.Remaining, config);
         long planNodes = 0;
         while (beam.Count > 0 && planNodes < config.ContainerPlanNodeLimit)
         {
@@ -909,9 +927,10 @@ public sealed class SolverOrchestrator(
                         plan.Exhaustive && one.Exhaustive,
                         plan.DominantLattice && one.DominantLattice);
                     expansions.Add(child);
-                    if (ScorePlan(child.Packed, child.Remaining, config) < ScorePlan(incumbent.Packed, incumbent.Remaining, config))
+                    var childScore = ScorePlan(child.Packed, child.Remaining, config);
+                    if (childScore < incumbentScore)
                     {
-                        incumbent = child;
+                        (incumbent, incumbentScore) = (child, childScore);
                     }
                     if (reached)
                     {
@@ -933,6 +952,8 @@ public sealed class SolverOrchestrator(
                 .ToList();
         }
         var unpacked = Diagnose(incumbent.Remaining, containers, incumbent.Packed, config, reached);
+        // Exhaustive is a hint for extension scorers, not a proof: a result's optimal status comes
+        // only from attaining the lower bound (Packer).
         var proven = incumbent.Exhaustive && !reached && unpacked.IsEmpty && incumbent.Packed.Length == 1;
         return new Outcome(incumbent.Packed, unpacked, proven, reached, incumbent.DominantLattice);
     }

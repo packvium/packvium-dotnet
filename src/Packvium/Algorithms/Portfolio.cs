@@ -6,7 +6,10 @@ using Packvium.Domain;
 
 namespace Packvium.Algorithms;
 
-/// <summary>One start's finished multi-container answer, before ranking.</summary>
+/// <summary>
+/// One start's finished multi-container answer, before ranking. <c>Exhaustive</c> is a hint for
+/// extension scorers, never a proof: a result is optimal only by attaining its lower bound.
+/// </summary>
 public sealed record RawSolution(
     string SolverName,
     ImmutableArray<PackedContainer> Containers,

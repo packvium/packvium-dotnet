@@ -249,16 +249,40 @@ public sealed class RouteOrderConstraint : IPlacementConstraint
 /// <summary>Refuses a placement that would push either axle of a two-axle container over its limit.</summary>
 public sealed class AxleLoadConstraint : IPlacementConstraint
 {
+    /// <summary>The placed scene's sums, kept for the scene they were taken from; per-search state.</summary>
+    private sealed record Base(ImmutableArray<Placement> Placements, Container Container, Int128 Total,
+        Int128 DoubledWeightedX);
+
+    private Base? scene;
+
+    /// <summary>
+    /// O(1) per candidate: the placed scene's gross weight and moment are summed once per scene,
+    /// O(m) for m placements, and each candidate adds itself; re-summing every placement for every
+    /// candidate made the check O(m) per candidate.
+    /// </summary>
     public ConstraintResult Evaluate(ConstraintContext context)
     {
         if (context.Container.Axles is not { } axles)
         {
             return ConstraintResult.Allow();
         }
-        var units = LoadUnit.From(context.Placements, LoadUnit.Hypothetical(context.EnvelopeBox, context.Item));
-        return AxleLoad.Exceeded(axles, units, context.Container.TareWeight.Ticks,
-                context.Container.InnerDimensions.Length.Ticks) is { } failure
+        var placed = BaseFor(context.Placements, context.Container);
+        var moments = AxleLoad.Plus((placed.Total, placed.DoubledWeightedX), context.EnvelopeBox,
+            context.Item.Weight.Ticks);
+        return AxleLoad.Exceeded(axles, moments.Total, moments.DoubledWeightedX) is { } failure
             ? ConstraintResult.Reject(failure)
             : ConstraintResult.Allow();
+    }
+
+    private Base BaseFor(ImmutableArray<Placement> placements, Container container)
+    {
+        if (scene is { } known && known.Placements == placements && ReferenceEquals(known.Container, container))
+        {
+            return known;
+        }
+        var (total, doubledWeightedX) = AxleLoad.PlacementMoments(placements, container.TareWeight.Ticks,
+            container.InnerDimensions.Length.Ticks);
+        scene = new Base(placements, container, total, doubledWeightedX);
+        return scene;
     }
 }

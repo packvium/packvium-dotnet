@@ -38,7 +38,7 @@ public sealed class ExactSmallSolver(IReadOnlyList<IPlacementConstraint>? constr
         }
         var packed = search.Best.Placements.Select(p => p.Instance.Id).ToHashSet(StringComparer.Ordinal);
         return new SingleContainerSolution(search.Best, [.. items.Where(item => !packed.Contains(item.Id))], false,
-            deadline.Expired);
+            deadline.Stopped);
     }
 
     private sealed class Search

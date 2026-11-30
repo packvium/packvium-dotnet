@@ -28,6 +28,7 @@ public sealed class RequestObjectsCorpusTests
     private const string Output = "the output units are arguments of the result writer, not part of the objects packed";
     private const string ConstructorFirst = "two faults: a constructor refuses its own value as the object is built, "
                                             + "before Pack walks the request in the JSON order";
+    private const string Units = "the request's length unit is an argument of each measure, not an object packed";
     private const string NegativePosition = "a Point cannot hold a negative coordinate; the measure it is read with "
                                             + "refuses it as negative_measure, where the JSON path names the placement";
 
@@ -85,6 +86,10 @@ public sealed class RequestObjectsCorpusTests
         ["item-shape-type-unknown"] = "ShapeType has no such member",
         ["fixed-orientation-unknown"] = "Rotation has no such member",
         ["configuration-solvers-not-list"] = Letters,
+        ["units-not-object"] = Units,
+        ["units-list"] = Units,
+        ["units-length-object"] = Typed + ": a measure's unit is a string",
+        ["units-length-list"] = Typed + ": a measure's unit is a string",
         ["output-not-object"] = Output,
         ["output-length-unit-unknown"] = Output,
         ["output-weight-unit-unknown"] = Output,
@@ -101,10 +106,14 @@ public sealed class RequestObjectsCorpusTests
         ["an-item-id-before-its-quantity"] = ConstructorFirst,
         ["item-ids-before-containers"] = ConstructorFirst,
         ["container-ids-before-fixed-placements"] = ConstructorFirst,
+        ["configuration-boolean-before-effort-budget"] = "two faults: the EffortBudget is built, and refuses its own "
+                                                         + "value, before the PackingConfig that holds it",
+        ["an-item-quantity-before-its-booleans"] = "two faults: a flag is read while the Item's arguments are built, "
+                                                   + "before the Item refuses its quantity",
     };
 
     /// <summary>Pinned, so the skip set cannot grow without this line changing too.</summary>
-    private const int Skipped = 61;
+    private const int Skipped = 67;
 
     private sealed record Refusal(Exception? Error, string Stage);
 
@@ -181,8 +190,9 @@ public sealed class RequestObjectsCorpusTests
         try
         {
             var data = RequestReader.WithoutNullOptionals((JsonObject)request);
-            var unit = data.GetPresent("units") is JsonObject units && units.GetPresent("length") is JsonString length
-                ? length.Value
+            // As the adapter reads it: a unit that is not a string reaches each measure as its text.
+            var unit = data.GetPresent("units") is { } units
+                ? PythonCoercion.Str(PythonCoercion.Object(units).GetPresent("length") ?? new JsonString("mm"))
                 : "mm";
             config = RequestReader.ReadConfiguration(data.GetPresent("configuration") as JsonObject ?? new JsonObject([]), unit);
             items = [.. ((JsonArray)data.Require("items")).Items.Select(raw => RequestReader.ReadItem((JsonObject)raw, unit))];

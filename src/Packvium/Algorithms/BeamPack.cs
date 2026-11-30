@@ -105,6 +105,14 @@ public static class BeamPack
             var exhausted = false;
             foreach (var node in beam)
             {
+                // A spent budget would stop this node before its first counted step, so it is
+                // not counted either: a counter never passes its limit.
+                if (deadline.EffortStops())
+                {
+                    exhausted = true;
+                    expansions.Add(node with { Unplaced = [.. node.Unplaced, .. batch] });
+                    continue;
+                }
                 stats.SearchNodesExpanded++;
                 var children = Children(node.State, batch, config, constraints, stats, deadline, branchWidth, ref exhausted);
                 if (children.Count > 0)
@@ -153,6 +161,12 @@ public static class BeamPack
                     exhausted = true;
                     break;
                 }
+                if (deadline.EffortStops())
+                {
+                    exhausted = true;
+                    expansions.Add(node with { Unplaced = [.. node.Unplaced, .. batch] });
+                    continue;
+                }
                 nodes++;
                 stats.SearchNodesExpanded++;
                 var children = Children(node.State, batch, config, constraints, stats, deadline, branchWidth, ref exhausted);
@@ -188,7 +202,7 @@ public static class BeamPack
             beam = [.. expansions.OrderBy(node => NodeKey(node, precomputed, byVolume)).Take((int)Math.Min(width, int.MaxValue))];
             if (exhausted)
             {
-                return new SingleContainerSolution(incumbent.State, incumbent.Unplaced, false, deadline.Expired);
+                return new SingleContainerSolution(incumbent.State, incumbent.Unplaced, false, deadline.Stopped);
             }
         }
         var completed = beam.Count > 0 ? beam.MinBy(node => NodeKey(node, Future.None, byVolume))! : incumbent;

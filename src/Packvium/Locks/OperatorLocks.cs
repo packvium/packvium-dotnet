@@ -100,7 +100,8 @@ public static class OperatorLocks
     /// <summary>The request's items by id, as the reference reads them to size each lock's box; a later duplicate id wins.</summary>
     private static Dictionary<string, Item> RequestItems(JsonObject request)
     {
-        var unit = PythonCoercion.Str(OrEmpty(request.Get("units")).Get("length") ?? new JsonString("mm"));
+        // Admit the unit before reading measures, with the ordinary request's error and field.
+        var unit = RequestRules.CheckUnits(request.GetPresent("units"));
         var items = new Dictionary<string, Item>(StringComparer.Ordinal);
         foreach (var raw in Objects(request.Get("items")))
         {

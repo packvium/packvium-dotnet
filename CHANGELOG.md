@@ -4,6 +4,75 @@ What changed in `Packvium` on NuGet, release by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0]
+
+Matches Packvium 1.8.0: all 457 packing requests with a recorded answer and all 12 requests
+that must be refused in the 1.8.0 conformance corpus, byte for byte in canonical form, all 55
+commerce cases, the execution plan of every one of those results, the six operator-lock cases,
+all 478 operational-artifact cases, all 238 malformed-request cases, all 102 plan-revision
+cases, the 3 cases that pin the unsupported-placements warning, the 12 that pin an unpacked
+reason, every case of the shared objective-bound scene, and all 5554 pairs of the
+result-validation suite. Results gain the optimality lower bound and gap, and three behaviours
+a caller may depend on change (see *Changed*).
+
+### Added
+
+- **The optimality lower bound and gap in every packed result.** Under the `default` and
+  `lowest_cost` objectives, the result and each entry of `alternatives` carry `optimality.lower_bound`: in the
+  result's own score order, the least score any packing that obeys the request's rules can
+  have, through the first position the result misses. On that position `gap_key` names it,
+  `absolute_gap` is the score minus the bound, and `relative_gap` is
+  `{"numerator": absolute_gap, "denominator": bound}`, unreduced, left out when the bound is 0.
+  A result that attains the whole bound carries no gap. The bound is computed once per pack
+  from the request alone, over every instance including fixed placements, so it never depends
+  on which solver won or on the clock. It is withheld, and the pack still answers, for any other
+  objective, a custom `ISolutionScorer`, a made-to-measure container, a request whose sums pass
+  the declared ceiling, and an `infeasible` or `invalid_result` answer. In code the fields are
+  attributes of `PackingResult.Optimality`: `lower_bound` is an `ImmutableArray<long>`,
+  `gap_key` and `absolute_gap` are `long`, and `relative_gap` is the new
+  `RelativeGap(Numerator, Denominator)`.
+- **`ResultValidation.Validate` checks the bound.** It recomputes the bound from the request
+  with its own copy of the formulas and reports `optimality_bound_mismatch`,
+  `optimality_gap_mismatch`, `score_below_bound` and `unproven_optimality_claim`; `optimal` is
+  accepted only for a complete result that attains the bound. A result without `lower_bound`
+  stays valid.
+
+### Changed
+
+- **`optimal` comes only from attaining the bound.** A complete result whose score attains its
+  `lower_bound` reports `status: optimal` and `optimality.code: proven_optimal`, where it
+  reported `feasible` / `not_proven`; an exhaustive `exact_small` search alone no longer makes a
+  result `optimal`. Code that treats only `feasible` as success must accept `optimal` too.
+- **An effort budget names a stop, and no longer slices the clock.** `effort_limit_reached`,
+  the `effort_limit` termination code and a start's `truncated` now mean the budget refused work
+  the search still had; a start that finishes on exactly its budget is `complete`. No
+  `algorithm.metrics` counter ends above its limit. Under an `effort_budget` every portfolio
+  start may use all the time that is left, so the clock stops the search only as a whole and
+  sets `time_limit_reached`. Read `termination.any_start_truncated` when an answer must not
+  depend on the budget.
+- **A boolean request field refuses anything but `true`, `false` or `null`.**
+  `keep_upright`, `stackable`, `must_be_on_floor` and
+  `configuration.require_placement_coordinates` are refused as `invalid_request` /
+  `wrong_type`, `must be a boolean`, at their pointer; before, `"no"` was read as true.
+  `ResultValidation.Validate` refuses such a request as `contract`, naming the field, and reads
+  `null` as the default.
+- **The axle check is O(1) per candidate**, summing the placed load once per scene instead of
+  once per candidate. Answers and counters are unchanged.
+- **Package tags** gain `box-packing` and `load-planning`.
+
+### Fixed
+
+- **`solvers: ["homogeneous_blocks"]` packs under `fast` and `balanced`.** The named solver
+  read those profiles' node limit of one and stopped before its first block; it now carries the
+  100 000-node bound the added block start already had. A stop at `container_plan_node_limit`
+  is no longer reported as a time limit.
+- **`units.length: null` means millimetres**, as `output.length_unit: null` and
+  `output.weight_unit: null` already meant the default; it was refused as `unsupported length
+  unit: None`. A `units` that is not an object is `wrong_type`, and an unknown `units.length` is
+  `invalid_unit`, in requests and in operator-lock re-solves alike. `ResultValidation.Validate`
+  reads `units: null` and `units.length: null` as millimetres, and refuses a non-object `units`
+  or an unknown `units.length` as `contract`, naming the field.
+
 ## [1.7.0]
 
 Matches Packvium 1.7.0: all 451 packing requests with a recorded answer and all 12 requests

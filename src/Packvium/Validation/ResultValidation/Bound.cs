@@ -1,0 +1,432 @@
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Numerics;
+using Packvium.Serialization;
+
+namespace Packvium.Validation.ResultChecks;
+
+/// <summary>
+/// One container type as the bound reads it, null wherever the request sets no limit.
+/// <paramref name="CostMinor"/> is the request's value, read as an integer only when it is charged.
+/// </summary>
+internal sealed record BoundContainer(BigInteger InnerVolume, BigInteger BaseArea, BigInteger Height, BigInteger Usable,
+    JsonValue CostMinor, BigInteger? Payload, BigInteger? MaxItems, BigInteger? Quantity);
+
+/// <summary>
+/// The conditional lower bound on the objective vector, recomputed from the request with the
+/// validator's own copy of the formulas (it shares no code with the engine's bound), and the bound,
+/// gap and status a result states held to it. A result that states no <c>lower_bound</c> makes no
+/// claim, so its absence is never an issue. Over t item types and c container types it costs
+/// O(t log t + c log c) once per result, and O(t + c) memory: instances are taken as value runs,
+/// so a quantity of a million costs one entry.
+/// </summary>
+internal static class Bound
+{
+    /// <summary>Every sum the bound forms stays at or below 10^30; past it no bound is stated.</summary>
+    private static readonly BigInteger MaxBoundSum = BigInteger.Pow(10, 30);
+
+    /// <summary>No stated bound or gap passes 2^53 - 1, the largest integer every binding holds exactly.</summary>
+    private static readonly BigInteger MaxBoundValue = (BigInteger.One << 53) - 1;
+
+    /// <summary>Where each covered objective reads (L0, L1, L2, L3, L4) in its own score order.</summary>
+    private static readonly Dictionary<string, int[]> Orders = new(System.StringComparer.Ordinal)
+    {
+        ["default"] = [0, 1, 2, 3, 4],
+        ["lowest_cost"] = [0, 2, 1, 3, 4],
+    };
+
+    private static readonly ImmutableArray<string> GapNames = ["gap_key", "absolute_gap", "relative_gap"];
+
+    /// <summary>Values sorted ascending, each with how many instances carry it.</summary>
+    private readonly record struct Run(BigInteger Value, BigInteger Count);
+
+    /// <summary>The bound and the gap a result states, recomputed from the request, and the one route to optimal they open.</summary>
+    public static void Check(JsonValue request, JsonValue result, Ordered<ItemSpec> items, Ordered<ContainerSpec> containers,
+        ImmutableArray<BigInteger> score, List<ResultIssue> issues)
+    {
+        var fact = Json.At(result, "optimality");
+        var status = Json.At(result, "status");
+        var (bound, withheld) = Stated(request, status, items, containers);
+        var departure = bound is null ? null : Departure(score, bound.Value);
+        var below = departure is { Sign: < 0 };
+        if (below)
+        {
+            var key = departure!.Value.Index;
+            issues.Add(Issues.Of("score_below_bound", $"score[{key}] is {score[key]}, below its lower bound {bound!.Value[key]}"));
+        }
+        var emitted = Json.Get(fact, "lower_bound");
+        if (emitted is not JsonNull && bound is { } known && departure is { } miss
+            && score[miss.Index] - known[miss.Index] > MaxBoundValue)
+        {
+            issues.Add(Issues.Of("optimality_gap_mismatch", $"the gap exceeds the portable result ceiling"));
+        }
+        var wellFormed = WellFormed(emitted);
+        if (emitted is JsonNull)
+        {
+            if (GapNames.Any(name => Json.Get(fact, name) is not JsonNull))
+            {
+                issues.Add(Issues.Of("optimality_gap_mismatch", $"a gap is reported without lower_bound"));
+            }
+        }
+        else if (wellFormed is null)
+        {
+            issues.Add(Issues.Of("optimality_bound_mismatch", $"lower_bound must be a list of 1 to 5 non-negative integers"));
+        }
+        else if (bound is null)
+        {
+            issues.Add(Issues.Of("optimality_bound_mismatch", $"lower_bound is reported where no bound is stated: {withheld}"));
+        }
+        else if (below)
+        {
+            issues.Add(Issues.Of("optimality_bound_mismatch", $"lower_bound is reported for a score below the recomputed bound"));
+        }
+        else
+        {
+            CheckReported(wellFormed.Value, score, bound.Value, departure, fact, issues);
+        }
+        CheckStatus(result, fact, status, score, bound is not null && departure is null, wellFormed, issues);
+    }
+
+    private static void CheckStatus(JsonValue result, JsonValue fact, JsonValue status, ImmutableArray<BigInteger> score,
+        bool attained, ImmutableArray<BigInteger>? emitted, List<ResultIssue> issues)
+    {
+        var complete = Json.Truthy(Json.At(result, "complete"));
+        if (Json.IsText(status, "optimal") && !(complete && attained))
+        {
+            issues.Add(Issues.Of("result_fact_mismatch",
+                $"status 'optimal' requires a complete result that attains the recomputed lower bound"));
+        }
+        var claimsAttainment = emitted is { } stated && stated.SequenceEqual(score);
+        if (Json.IsText(status, "feasible") && complete && claimsAttainment)
+        {
+            issues.Add(Issues.Of("result_fact_mismatch",
+                $"status is 'feasible', but the result attains its lower_bound; expected 'optimal'"));
+        }
+        if (Json.IsText(Json.Get(fact, "code"), "proven_optimal") && !claimsAttainment)
+        {
+            issues.Add(Issues.Of("unproven_optimality_claim",
+                $"optimality.code is 'proven_optimal' without an attained lower_bound"));
+        }
+    }
+
+    /// <summary><c>lower_bound</c> is the recomputed prefix, and the gap agrees with it and the score.</summary>
+    private static void CheckReported(ImmutableArray<BigInteger> emitted, ImmutableArray<BigInteger> score,
+        ImmutableArray<BigInteger> bound, (int Index, int Sign)? departure, JsonValue fact, List<ResultIssue> issues)
+    {
+        var prefix = bound.Take(emitted.Length).ToList();
+        if (!emitted.SequenceEqual(prefix))
+        {
+            issues.Add(Issues.Of("optimality_bound_mismatch", $"reported {PyFormat.IntList(emitted)}, recomputed {PyFormat.IntList(prefix)}"));
+        }
+        var length = departure is { } miss ? miss.Index + 1 : bound.Length;
+        if (emitted.Length != length)
+        {
+            issues.Add(Issues.Of("optimality_gap_mismatch", $"lower_bound has {emitted.Length} entries, expected {length}"));
+        }
+        BigInteger? key = null, absolute = null;
+        (BigInteger Numerator, BigInteger Denominator)? relative = null;
+        if (departure is { } gap)
+        {
+            key = gap.Index;
+            absolute = score[gap.Index] - bound[gap.Index];
+            relative = bound[gap.Index].IsZero ? null : (absolute.Value, bound[gap.Index]);
+        }
+        if (!IntegerMatches(Json.Get(fact, "gap_key"), key))
+        {
+            issues.Add(Issues.Of("optimality_gap_mismatch", $"gap_key should be {Text(key)}"));
+        }
+        if (!IntegerMatches(Json.Get(fact, "absolute_gap"), absolute))
+        {
+            issues.Add(Issues.Of("optimality_gap_mismatch", $"absolute_gap should be {Text(absolute)}"));
+        }
+        if (!RatioMatches(Json.Get(fact, "relative_gap"), relative))
+        {
+            var text = relative is { } pair ? $"{PyFormat.Int(pair.Numerator)}/{PyFormat.Int(pair.Denominator)}" : "absent";
+            issues.Add(Issues.Of("optimality_gap_mismatch", $"relative_gap should be {text}"));
+        }
+    }
+
+    private static string Text(BigInteger? expected) => expected is { } value ? PyFormat.Int(value) : "absent";
+
+    private static bool IntegerMatches(JsonValue actual, BigInteger? expected) =>
+        expected is { } value ? Json.StrictInt(actual) == value : actual is JsonNull;
+
+    private static bool RatioMatches(JsonValue actual, (BigInteger Numerator, BigInteger Denominator)? expected)
+    {
+        if (expected is not { } pair)
+        {
+            return actual is JsonNull;
+        }
+        return actual is JsonObject record && record.Keys.Length == 2
+               && Json.StrictInt(Json.Get(record, "numerator")) == pair.Numerator
+               && Json.StrictInt(Json.Get(record, "denominator")) == pair.Denominator;
+    }
+
+    /// <summary>The emitted bound when it is a list of 1 to 5 non-negative integers (not booleans), or null.</summary>
+    private static ImmutableArray<BigInteger>? WellFormed(JsonValue emitted)
+    {
+        if (emitted is not JsonArray list || list.Items.Length is < 1 or > 5
+            || !list.Items.All(value => Json.StrictInt(value) is { Sign: >= 0 }))
+        {
+            return null;
+        }
+        return [.. list.Items.Select(value => Json.StrictInt(value)!.Value)];
+    }
+
+    /// <summary>
+    /// The first position where <paramref name="score"/> leaves <paramref name="bound"/>, with the sign
+    /// of the difference: lexicographic, because each bound holds only over packings attaining the
+    /// ones before it.
+    /// </summary>
+    private static (int Index, int Sign)? Departure(ImmutableArray<BigInteger> score, ImmutableArray<BigInteger> bound)
+    {
+        for (var index = 0; index < System.Math.Min(score.Length, bound.Length); index++)
+        {
+            if (score[index] != bound[index])
+            {
+                return (index, score[index] > bound[index] ? 1 : -1);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The bound in the objective's score order, or null with the reason none is stated.</summary>
+    private static (ImmutableArray<BigInteger>? Bound, string Withheld) Stated(JsonValue request, JsonValue status,
+        Ordered<ItemSpec> items, Ordered<ContainerSpec> containers)
+    {
+        var objective = Json.Get(Json.Get(request, "configuration", Json.EmptyObject), "objective", new JsonString("default"));
+        Json.HashKey(objective);
+        if (objective is not JsonString { Value: var name } || !Orders.TryGetValue(name, out var order))
+        {
+            return (null, $"objective {PyFormat.Repr(objective)} has no bound");
+        }
+        if (containers.Values.Any(spec => spec.MadeToMeasure is not null))
+        {
+            return (null, "a container is made to measure");
+        }
+        if (Json.IsText(status, "infeasible"))
+        {
+            return (null, "status is 'infeasible'");
+        }
+        if (Json.IsText(status, "invalid_result"))
+        {
+            return (null, "status is 'invalid_result'");
+        }
+        if (LowerBound(items, containers) is not { } vector)
+        {
+            return (null, "the request is past a declared ceiling");
+        }
+        return ([.. order.Select(position => vector[position])], string.Empty);
+    }
+
+    /// <summary>
+    /// (L0, L1, L2, L3, L4) over every instance the request declares, fixed placements included (they
+    /// are part of their item's quantity), and every declared container type; null where the one
+    /// refusal predicate withholds it. An instance that can occupy less than its box drops every
+    /// volume term, because nominal volumes then stop summing.
+    /// </summary>
+    private static ImmutableArray<BigInteger>? LowerBound(Ordered<ItemSpec> items, Ordered<ContainerSpec> containers)
+    {
+        var specs = items.Values.ToList();
+        var volumes = Runs(specs.Select(spec => new Run(spec.NominalVolume, Json.Int(spec.Quantity, "quantity"))));
+        var weights = Runs(specs.Select(spec => new Run(spec.Weight, Json.Int(spec.Quantity, "quantity"))));
+        var shrinks = specs.Any(spec => Json.Int(spec.Quantity, "quantity") > 0
+                                        && (spec.NestingHeight is not null || Json.IsText(spec.ShapeType, "convex_hull")
+                                            || Json.IsText(spec.ShapeType, "compressible")));
+        var types = containers.Values.Select(Of).ToList();
+        var quantities = types.Select(type => type.Quantity).ToList();
+        var usable = CapacityTotal(types.Select(type => (BigInteger?)type.Usable), quantities);
+        var payload = CapacityTotal(types.Select(type => type.Payload), quantities);
+        var slots = CapacityTotal(types.Select(type => type.MaxItems), quantities);
+        BigInteger?[] guarded = [Total(volumes), Total(weights), usable, payload, slots];
+        if (guarded.Any(total => total > MaxBoundSum))
+        {
+            return null;
+        }
+        var count = Count(volumes);
+        var placeable = count;
+        if (types.Count > 0)
+        {
+            if (!shrinks)
+            {
+                placeable = BigInteger.Min(placeable, Fit(volumes, usable));
+            }
+            placeable = BigInteger.Min(placeable, Fit(weights, payload));
+            if (slots is { } limit)
+            {
+                placeable = BigInteger.Min(placeable, limit);
+            }
+        }
+        else
+        {
+            placeable = 0;
+        }
+        var opened = ContainerBound(volumes, weights, shrinks, placeable, types);
+        ImmutableArray<BigInteger> bound =
+        [
+            count - placeable,
+            opened,
+            CostBound(types, opened),
+            UnusedBound(volumes, shrinks, placeable, types, opened),
+            HeightBound(volumes, shrinks, placeable, types, opened),
+        ];
+        return bound.Any(value => value > MaxBoundValue) ? null : bound;
+    }
+
+    private static BoundContainer Of(ContainerSpec spec)
+    {
+        var volume = spec.Volume;
+        var reserved = PartsPerMillion.Reserve(volume, PartsPerMillion.Of(spec.VoidFillReserveRatio));
+        return new BoundContainer(volume, spec.Inner[0] * spec.Inner[1], spec.Inner[2], volume - reserved, spec.CostMinor,
+            spec.MaxPayload, Json.OptionalInt(spec.MaxItems, "max_items"), Json.OptionalInt(spec.Quantity, "quantity"));
+    }
+
+    private static List<Run> Runs(IEnumerable<Run> runs) => Json.StableSort([.. runs], (left, right) => left.Value.CompareTo(right.Value));
+
+    private static BigInteger Count(List<Run> runs) => runs.Aggregate(BigInteger.Zero, (sum, run) => sum + run.Count);
+
+    private static BigInteger Total(List<Run> runs) => runs.Aggregate(BigInteger.Zero, (sum, run) => sum + (run.Value * run.Count));
+
+    /// <summary>
+    /// The sum of value times quantity, or null when it is unbounded: some type sets no limit, or an
+    /// unlimited quantity of a type whose limit is positive. A type that holds nothing adds 0.
+    /// </summary>
+    private static BigInteger? CapacityTotal(IEnumerable<BigInteger?> values, List<BigInteger?> quantities)
+    {
+        BigInteger total = 0;
+        foreach (var (value, quantity) in values.Zip(quantities))
+        {
+            if (value is not { } declared)
+            {
+                return null;
+            }
+            if (quantity is not { } stock)
+            {
+                if (declared > 0)
+                {
+                    return null;
+                }
+                continue;
+            }
+            total += declared * stock;
+        }
+        return total;
+    }
+
+    /// <summary>How many of the smallest values sum to at most <paramref name="capacity"/>; all of them when unlimited.</summary>
+    private static BigInteger Fit(List<Run> runs, BigInteger? capacity)
+    {
+        if (capacity is not { } limit)
+        {
+            return Count(runs);
+        }
+        if (limit < 0)
+        {
+            return 0;
+        }
+        BigInteger taken = 0, used = 0;
+        foreach (var run in runs)
+        {
+            var room = run.Value.IsZero ? run.Count : BigInteger.Min(run.Count, Exact.FloorDiv(limit - used, run.Value));
+            taken += room;
+            used += run.Value * room;
+            if (room < run.Count)
+            {
+                break;
+            }
+        }
+        return taken;
+    }
+
+    /// <summary>The sum of the <paramref name="count"/> smallest values.</summary>
+    private static BigInteger Smallest(IEnumerable<Run> runs, BigInteger count)
+    {
+        BigInteger total = 0;
+        foreach (var run in runs)
+        {
+            if (count <= 0)
+            {
+                break;
+            }
+            var taken = BigInteger.Min(run.Count, count);
+            total += run.Value * taken;
+            count -= taken;
+        }
+        return total;
+    }
+
+    private static BigInteger Largest(List<Run> runs, BigInteger count) => Smallest(Enumerable.Reverse(runs), count);
+
+    /// <summary>L1, given L0: the largest capacity of every kind granted to every container.</summary>
+    private static BigInteger ContainerBound(List<Run> volumes, List<Run> weights, bool shrinks, BigInteger placed,
+        List<BoundContainer> types)
+    {
+        if (placed <= 0 || types.Count == 0)
+        {
+            return 0;
+        }
+        BigInteger bound = 1;
+        var largestVolume = types.Max(type => type.Usable);
+        if (!shrinks && largestVolume > 0)
+        {
+            bound = BigInteger.Max(bound, Exact.CeilDiv(Smallest(volumes, placed), largestVolume));
+        }
+        if (types.All(type => type.Payload is not null) && types.Max(type => type.Payload!.Value) is var payload && payload > 0)
+        {
+            bound = BigInteger.Max(bound, Exact.CeilDiv(Smallest(weights, placed), payload));
+        }
+        if (types.All(type => type.MaxItems is not null) && types.Max(type => type.MaxItems!.Value) is var slots && slots > 0)
+        {
+            bound = BigInteger.Max(bound, Exact.CeilDiv(placed, slots));
+        }
+        return bound;
+    }
+
+    /// <summary>L2: the <paramref name="opened"/> cheapest containers the inventory holds, greedily by cost.</summary>
+    private static BigInteger CostBound(List<BoundContainer> types, BigInteger opened)
+    {
+        BigInteger total = 0;
+        foreach (var type in Json.StableSort([.. types], (left, right) => Json.Compare(left.CostMinor, right.CostMinor)))
+        {
+            if (opened <= 0)
+            {
+                break;
+            }
+            var taken = type.Quantity is { } quantity ? BigInteger.Min(quantity, opened) : opened;
+            total += Json.Int(type.CostMinor, "cost_minor") * taken;
+            opened -= taken;
+        }
+        return total;
+    }
+
+    /// <summary>L3: the summed per-container ppm, less the opened - 1 the ceilings can lose.</summary>
+    private static BigInteger UnusedBound(List<Run> volumes, bool shrinks, BigInteger placed, List<BoundContainer> types,
+        BigInteger opened)
+    {
+        var inner = types.Select(type => type.InnerVolume).Where(volume => volume > 0).ToList();
+        if (opened <= 0 || shrinks || inner.Count == 0)
+        {
+            return 0;
+        }
+        var filled = Exact.CeilDiv(Largest(volumes, placed) * PartsPerMillion.Scale, inner.Min());
+        return BigInteger.Max(0, (opened * PartsPerMillion.Scale) - filled - (opened - 1));
+    }
+
+    /// <summary>
+    /// L4: the placed volume over the widest floor, in the tallest container, less the opened - 1
+    /// the per-container floors can lose.
+    /// </summary>
+    private static BigInteger HeightBound(List<Run> volumes, bool shrinks, BigInteger placed, List<BoundContainer> types,
+        BigInteger opened)
+    {
+        var floors = types.Select(type => type.BaseArea).Where(area => area > 0).ToList();
+        var heights = types.Select(type => type.Height).Where(height => height > 0).ToList();
+        if (opened <= 0 || shrinks || floors.Count == 0 || heights.Count == 0)
+        {
+            return 0;
+        }
+        var required = Exact.CeilDiv(Smallest(volumes, placed), floors.Max());
+        return BigInteger.Max(0, Exact.FloorDiv(required * PartsPerMillion.Scale, heights.Max()) - (opened - 1));
+    }
+}

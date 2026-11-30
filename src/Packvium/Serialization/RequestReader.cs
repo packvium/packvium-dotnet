@@ -95,17 +95,19 @@ public static class RequestReader
     internal static JsonObject WithoutNullOptionals(JsonObject data)
     {
         var request = WithoutNulls(data);
-        if (request.Get("configuration") is JsonObject configuration)
+        // units.length: null is millimetres and output.length_unit: null the request's unit.
+        foreach (var key in (ReadOnlySpan<string>)["units", "output", "configuration"])
         {
-            var cleaned = WithoutNulls(configuration);
-            if (cleaned.Get("effort_budget") is JsonObject effort && WithoutNulls(effort) is var budget && !ReferenceEquals(budget, effort))
+            if (request.Get(key) is JsonObject block && WithoutNulls(block) is var cleaned && !ReferenceEquals(cleaned, block))
             {
-                cleaned = cleaned.With("effort_budget", budget);
+                request = request.With(key, cleaned);
             }
-            if (!ReferenceEquals(cleaned, configuration))
-            {
-                request = request.With("configuration", cleaned);
-            }
+        }
+        if (request.Get("configuration") is JsonObject configuration
+            && configuration.Get("effort_budget") is JsonObject effort && WithoutNulls(effort) is var budget
+            && !ReferenceEquals(budget, effort))
+        {
+            request = request.With("configuration", configuration.With("effort_budget", budget));
         }
         // The rule table has already required both lists and every entry in them to be objects.
         foreach (var key in (ReadOnlySpan<string>)["items", "containers"])
@@ -134,6 +136,17 @@ public static class RequestReader
             ? new JsonObject(record.Members.Where(member => member.Value is not JsonNull))
             : record;
 
+    /// <summary>
+    /// A boolean field as written, null or absent read as its default. Never cast: a truthiness
+    /// reading would take <c>"no"</c> as yes, so anything but a boolean is the model's refusal.
+    /// </summary>
+    private static bool Flag(JsonObject raw, string name, bool fallback) => raw.GetPresent(name) switch
+    {
+        null => fallback,
+        JsonBool flag => flag.Value,
+        _ => throw new ObjectRefusal("wrong_type", $"{name} must be a boolean"),
+    };
+
     internal static PackingConfig ReadConfiguration(JsonObject cfg, string unit)
     {
         var profile = SolverProfiles.Parse(StrictString(cfg.Get("solver_profile") ?? new JsonString("balanced")));
@@ -156,7 +169,7 @@ public static class RequestReader
             dimensionalWeightDivisor: PythonCoercion.RawInt(cfg.Get("dimensional_weight_divisor")),
             dimensionalWeightLengthUnit: PythonCoercion.Str(cfg.Get("dimensional_weight_length_unit") ?? new JsonString("in")),
             dimensionalWeightWeightUnit: PythonCoercion.Str(cfg.Get("dimensional_weight_weight_unit") ?? new JsonString("lb")),
-            requirePlacementCoordinates: PythonCoercion.Bool(cfg.Get("require_placement_coordinates") ?? new JsonBool(true)),
+            requirePlacementCoordinates: Flag(cfg, "require_placement_coordinates", true),
             containerPlanBeamWidth: IntOr(cfg, "container_plan_beam_width", quality ? 16 : 1),
             containerPlanNodeLimit: IntOr(cfg, "container_plan_node_limit", quality ? 100_000 : 1));
     }
@@ -187,9 +200,9 @@ public static class RequestReader
             Measures.Weight(raw.Get("weight") ?? new JsonInteger(0)),
             quantity: checked((int)PythonCoercion.Int(raw.Get("quantity") ?? new JsonInteger(1))),
             allowedRotations: rotations,
-            keepUpright: PythonCoercion.Bool(raw.Get("keep_upright") ?? new JsonBool(false)),
-            stackable: PythonCoercion.Bool(raw.Get("stackable") ?? new JsonBool(true)),
-            mustBeOnFloor: PythonCoercion.Bool(raw.Get("must_be_on_floor") ?? new JsonBool(false)),
+            keepUpright: Flag(raw, "keep_upright", false),
+            stackable: Flag(raw, "stackable", true),
+            mustBeOnFloor: Flag(raw, "must_be_on_floor", false),
             maxTopLoad: raw.GetPresent("max_top_load") is { } topLoad ? Measures.Weight(topLoad) : null,
             maxStackedItems: PythonCoercion.RawInt(raw.Get("max_stacked_items")),
             minimumSupportRatio: PythonCoercion.Float(raw.Get("minimum_support_ratio") ?? new JsonInteger(0)),

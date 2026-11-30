@@ -163,6 +163,12 @@ public sealed class MaximalSpaceSolver(IReadOnlyList<IPlacementConstraint>? cons
             {
                 foreach (var item in batch)
                 {
+                    // An item past a full container reaches no check of its own, so a spent
+                    // budget is checked before its node is counted.
+                    if (deadline.EffortStops())
+                    {
+                        throw new TimeLimitReachedException();
+                    }
                     stats.SearchNodesExpanded++;
                     if (Choose(state, spaces, item, config, all, stats, deadline) is not { } chosen)
                     {

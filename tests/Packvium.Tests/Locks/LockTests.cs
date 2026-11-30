@@ -238,7 +238,8 @@ public sealed partial class LockTests
 
         Assert.False(resolve.Preserved);
         Assert.Equal(8, Count(resolve.Result));
-        Assert.Equal("feasible", Text(resolve.Result, "status"));
+        // Eight cubes in one container attain the request's lower bound.
+        Assert.Equal("optimal", Text(resolve.Result, "status"));
     }
 
     // -------------------------------------------------------- the constraint itself

@@ -109,13 +109,22 @@ public static class CandidateFinder
         var bounded = maxCandidates > 1;
         // Root is the worst retained entry: the highest score, and on a tie the latest one.
         var retained = bounded ? new PriorityQueue<Candidate, (CandidateScore, long)>(Worst.Instance) : null;
+        // A point tries only the rotations the budget has room for, and a feasible candidate is
+        // compared with its ceiling before it is counted; reaching either stops the scan through
+        // the same check, which records the stop, so no counter passes its limit.
+        var (attemptCeiling, candidateCeiling) = deadline.PlacementCeilings(stats);
+        // Only this scan moves PlacementsAttempted while it runs, so the room is kept locally.
+        var attemptsLeft = attemptCeiling is { } ceiling ? ceiling - stats.PlacementsAttempted : long.MaxValue;
         foreach (var point in ordered)
         {
             deadline.Check();
             stats.CandidatePointsConsidered++;
-            foreach (var form in forms)
+            var pointForms = (int)Math.Min(forms.Count, attemptsLeft);
+            stats.PlacementsAttempted += pointForms;
+            attemptsLeft -= pointForms;
+            for (var formIndex = 0; formIndex < pointForms; formIndex++)
             {
-                stats.PlacementsAttempted++;
+                var form = forms[formIndex];
                 var (x1, y1, z1) = (point.X, point.Y, point.Z);
                 var (x2, y2, z2) = (x1 + form.Dx, y1 + form.Dy, z1 + form.Dz);
                 if (x2 > limitX || y2 > limitY || z2 > limitZ)
@@ -151,6 +160,10 @@ public static class CandidateFinder
                 {
                     continue;
                 }
+                if (candidateCeiling is { } candidateLimit && stats.CandidatesEvaluated >= candidateLimit)
+                {
+                    deadline.Check();
+                }
                 stats.CandidatesEvaluated++;
                 // Every check and counter above still runs; only a candidate that survives
                 // selection is materialized. Equal scores keep the earlier enumeration entry.
@@ -176,6 +189,10 @@ public static class CandidateFinder
                 {
                     retained.DequeueEnqueue(new Candidate(point, position, form.Rotation, form.Physical, form.Envelope, score), key);
                 }
+            }
+            if (pointForms < forms.Count)
+            {
+                deadline.Check();
             }
         }
         if (maxCandidates == 1)

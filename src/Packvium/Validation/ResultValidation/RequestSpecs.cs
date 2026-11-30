@@ -13,27 +13,82 @@ internal static class RequestSpecs
     /// <summary>The six axis-aligned exit directions a placement could be slid out through.</summary>
     public static readonly ImmutableArray<string> ExitDirections = ["+x", "-x", "+y", "-y", "+z", "-z"];
 
+    /// <summary>Python's ASCII whitespace, what <c>str.strip</c> removes from an ASCII name.</summary>
+    private static readonly char[] AsciiSpace = [' ', '\t', '\n', '\r', '\v', '\f'];
+
+    /// <summary>Every name the engines read in <c>units.length</c>, stripped and lowered, to the unit it means.</summary>
+    private static readonly Dictionary<string, string> RequestLengthUnits = new(System.StringComparer.Ordinal)
+    {
+        ["mm"] = "mm", ["cm"] = "cm", ["m"] = "m", ["in"] = "in", ["inch"] = "inch", ["inches"] = "inches",
+        ["ft"] = "ft", ["tick"] = "tick", ["ticks"] = "ticks", ["millimeter"] = "mm", ["millimeters"] = "mm",
+    };
+
     private static readonly ImmutableArray<JsonValue> UprightRotations = [new JsonString("LWH"), new JsonString("WLH")];
 
     private static readonly ImmutableArray<JsonValue> EveryRotation = [.. Geometry.Orientations.Select(code => (JsonValue)new JsonString(code))];
 
+    /// <summary>
+    /// A field the request schema types boolean: absent or null is its default, and any other
+    /// non-boolean is refused, as every engine refuses it, rather than read by truthiness.
+    /// </summary>
+    public static bool Flag(JsonValue raw, string key, bool fallback, string where) => Json.Get(raw, key) switch
+    {
+        JsonNull => fallback,
+        JsonBool flag => flag.Value,
+        _ => throw MalformedResultException.ContractBreak($"{where}.{key} must be a boolean"),
+    };
+
+    /// <summary>
+    /// <c>units.length</c> as every engine reads it: <c>units</c> or <c>units.length</c> absent or null
+    /// is millimetres; a <c>units</c> that is not an object, or a length unit the engines do not
+    /// know, is refused naming the field rather than failing inside the arithmetic.
+    /// </summary>
+    public static string LengthUnit(JsonValue request)
+    {
+        var units = Json.Get(request, "units");
+        if (units is JsonNull)
+        {
+            return "mm";
+        }
+        if (units is not JsonObject)
+        {
+            throw MalformedResultException.ContractBreak("units must be an object");
+        }
+        var length = Json.Get(units, "length");
+        if (length is JsonNull)
+        {
+            return "mm";
+        }
+        var key = length is JsonString text ? text.Value.Trim(AsciiSpace) : string.Empty;
+        if (!key.All(char.IsAscii) || !RequestLengthUnits.TryGetValue(key.ToLowerInvariant(), out var code))
+        {
+            throw MalformedResultException.ContractBreak("units.length must be one of mm, cm, m, in, ft");
+        }
+        return code;
+    }
+
     public static Ordered<ItemSpec> Items(JsonValue request, string unit)
     {
         var items = new Ordered<ItemSpec>();
+        var index = 0;
         foreach (var raw in Json.Items(Json.At(request, "items"), "request.items"))
         {
+            var where = $"items[{index++}]";
+            var keepUpright = Flag(raw, "keep_upright", false, where);
+            var stackable = Flag(raw, "stackable", true, where);
+            var mustBeOnFloor = Flag(raw, "must_be_on_floor", false, where);
             var rotations = Json.Get(raw, "allowed_rotations");
             var spec = new ItemSpec
             {
                 AllowedRotations = rotations is JsonNull
-                    ? Json.Truthy(Json.Get(raw, "keep_upright")) ? UprightRotations : EveryRotation
+                    ? keepUpright ? UprightRotations : EveryRotation
                     : Json.Items(rotations, "allowed_rotations"),
                 Id = Json.At(raw, "id"),
                 Dimensions = TickUnits.Dimensions(Json.At(raw, "dimensions"), unit),
                 Weight = TickUnits.ToTicks(Json.Get(raw, "weight", new JsonInteger(0)), "g", TickUnits.Weight),
                 Quantity = Json.Get(raw, "quantity", new JsonInteger(1)),
-                Stackable = Json.Truthy(Json.Get(raw, "stackable", new JsonBool(true))),
-                MustBeOnFloor = Json.Truthy(Json.Get(raw, "must_be_on_floor")),
+                Stackable = stackable,
+                MustBeOnFloor = mustBeOnFloor,
                 MaxTopLoad = Measured(raw, "max_top_load", "g", TickUnits.Weight),
                 MinimumSupportRatio = TickUnits.RatioOf(Json.Get(raw, "minimum_support_ratio", new JsonInteger(0))),
                 Tags = TagSet.Of(Json.Get(raw, "tags", Json.EmptyList), "tags"),

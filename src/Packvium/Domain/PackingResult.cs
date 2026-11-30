@@ -29,8 +29,9 @@ public static class PackingStatuses
 }
 
 /// <summary>
-/// One open result axis. Attribute values are booleans, start records or lists of them; the
-/// code is a string so a newer producer's value survives an older client.
+/// One open result axis. Attribute values are booleans, integers, start records, lists of either,
+/// or a <see cref="RelativeGap"/>; the code is a string so a newer producer's value survives an
+/// older client.
 /// </summary>
 public sealed record ResultFact
 {
@@ -51,6 +52,12 @@ public sealed record ResultFact
 
     public object Attribute(string key) => Attributes.First(attribute => attribute.Key == key).Value;
 }
+
+/// <summary>
+/// <c>optimality.relative_gap</c>: the absolute gap over the bound on the gap's key, an exact
+/// unreduced pair, so it reads as (score - bound, bound) and no binary floating point enters it.
+/// </summary>
+public sealed record RelativeGap(long Numerator, long Denominator);
 
 /// <summary>One portfolio start's lifecycle.</summary>
 public sealed record StartRecord(

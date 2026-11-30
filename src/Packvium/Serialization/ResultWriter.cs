@@ -56,6 +56,8 @@ public static class ResultWriter
         bool flag => new JsonBool(flag),
         string text => Text(text),
         long number => Integer(number),
+        ImmutableArray<long> numbers => new JsonArray([.. numbers.Select(number => (JsonValue)Integer(number))]),
+        RelativeGap gap => Object(("numerator", Integer(gap.Numerator)), ("denominator", Integer(gap.Denominator))),
         ImmutableArray<StartRecord> starts => new JsonArray([.. starts.Select(start => (JsonValue)Start(start))]),
         JsonValue json => json,
         _ => throw new ArgumentException($"a result fact cannot carry a {value.GetType().Name}"),

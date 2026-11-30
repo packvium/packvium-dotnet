@@ -56,12 +56,16 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
         RefuseUnpriceableObjective(request, config);
         var fixedLoad = FixedPlacementAdmission.Admit(request, config.MinimumSupportRatio, config.Clearance,
             config.MaxContainers);
+        // Once per pack, from the request alone and before the first solver runs, so whether a
+        // result states a bound never depends on which solver won or how much time was left.
+        var objectiveBound = ObjectiveBound(request);
         var deadline = new Deadline(config.TimeLimitMs, clock: clock);
         var orchestrator = new SolverOrchestrator(extensions.PlacementConstraints, extensions.ItemOrderStrategies,
             extensions.Solvers, extensions.ContainerSelector);
         var portfolio = orchestrator.Solve(fixedLoad.Free, request.Containers, config, deadline, fixedLoad.Containers);
         var scorer = solutionScorer ?? ObjectiveScorers.Resolve(config.Objective, config);
-        var ranked = portfolio.Solutions.Select(raw => Ranked(raw, portfolio, request, scorer, deadline)).ToList();
+        var ranked = portfolio.Solutions.Select(raw => Ranked(raw, portfolio, request, scorer, deadline, objectiveBound))
+            .ToList();
         if (ranked.Count == 0)
         {
             return new PackingResult(PackingStatus.Infeasible, [], [],
@@ -79,6 +83,36 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
             .Take((int)Math.Max(0, Math.Min(config.TopK - 1, int.MaxValue)));
         return new PackingResult(best.Status, best.Containers, best.Unpacked, best.Algorithm, best.Score, best.Warnings,
             alternatives, best.Feasibility, best.Termination, best.Optimality, best.Objective);
+    }
+
+    /// <summary>
+    /// The request's lower bound in the objective's score order, or null. Over every instance, fixed
+    /// placements included. A custom solution scorer ranks by keys the bound knows nothing about,
+    /// so it gets none.
+    /// </summary>
+    private ImmutableArray<long>? ObjectiveBound(PackingRequest request) =>
+        solutionScorer is not null ? null : ObjectiveBounds.ForRequest(request.Items, request.Containers, config.Objective);
+
+    /// <summary>
+    /// The status and <c>optimality</c> fact one ranked result states. Attainment is the only route to
+    /// optimal: a complete result whose score meets the bound on every position is proven, and
+    /// nothing else is, since an exhausted candidate set covers only the points it generated. A null
+    /// fact keeps the one derived from the status alone, for every result the bound does not speak for.
+    /// </summary>
+    private static (PackingStatus Status, ResultFact? Optimality) StatedOptimality(PackingStatus status,
+        IReadOnlyList<long> score, ImmutableArray<long>? objectiveBound, bool complete)
+    {
+        if (objectiveBound is not { } bound || status == PackingStatus.InvalidResult
+            || ObjectiveBounds.Statement(score, bound) is not { } fields)
+        {
+            return (status, null);
+        }
+        if (complete && fields.All(field => field.Key != "gap_key"))
+        {
+            status = PackingStatus.Optimal;
+        }
+        var code = ResultFacts.Derive(status, complete, false).Optimality.Code;
+        return (status, new ResultFact(code, fields));
     }
 
     /// <summary>Both weight objectives need the divisor, and landed cost a tariff on every container, before any search.</summary>
@@ -131,11 +165,11 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
     }
 
     private PackingResult Ranked(RawSolution raw, PortfolioRun portfolio, PackingRequest request, ISolutionScorer scorer,
-        Deadline deadline)
+        Deadline deadline, ImmutableArray<long>? objectiveBound)
     {
         var score = scorer.ScoreContainers(raw.Containers, raw.Unpacked);
         var status = raw.Unpacked.IsEmpty
-            ? raw.Exhaustive ? PackingStatus.Optimal : PackingStatus.Feasible
+            ? PackingStatus.Feasible
             : raw.TimeLimitReached ? PackingStatus.TimeLimit : PackingStatus.BestFound;
         ImmutableArray<string> warnings = [];
         if (config.ValidateResult)
@@ -169,6 +203,7 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
             termination = new ResultFact("effort_limit", termination.Attributes);
         }
         var timedOut = (bool)termination.Attribute("global_deadline_reached") || raw.TimeLimitReached;
+        (status, var optimality) = StatedOptimality(status, score.Keys, objectiveBound, raw.Unpacked.IsEmpty);
         var stats = raw.Stats;
         var metrics = new SolverMetrics(stats.CandidatePointsConsidered, stats.PlacementsAttempted,
             stats.CandidatesEvaluated, stats.CollisionChecks, stats.SupportChecks, stats.SpacePartitions,
@@ -176,6 +211,6 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
         return new PackingResult(status, raw.Containers, raw.Unpacked,
             new AlgorithmReport(config.Profile.Value(), raw.SolverName, deadline.ElapsedMs, config.Seed, timedOut,
                 raw.EffortLimitReached, stats.CandidatesEvaluated, stats.PlacementsAttempted, metrics),
-            score.Keys, warnings, termination: termination, objective: config.Objective);
+            score.Keys, warnings, termination: termination, optimality: optimality, objective: config.Objective);
     }
 }

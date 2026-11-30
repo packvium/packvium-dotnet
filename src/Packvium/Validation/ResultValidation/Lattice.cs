@@ -17,15 +17,14 @@ internal static class Lattice
     private static readonly ImmutableArray<string> Sides = ["length", "width", "height"];
 
     /// <summary>The result with every valid summary expanded into placements, or the result itself when none is compact.</summary>
-    public static JsonValue Materialize(JsonValue request, JsonValue result, RequestContext context, List<ResultIssue> issues)
+    public static JsonValue Materialize(bool coordinatesRequired, JsonValue result, RequestContext context, List<ResultIssue> issues)
     {
         var packedContainers = Json.Items(Json.At(result, "containers"), "result.containers");
         if (!AnySummary(packedContainers))
         {
             return result;
         }
-        var optional = Json.Get(Json.Get(request, "configuration", Json.EmptyObject), "require_placement_coordinates") is JsonBool { Value: false };
-        var expanded = packedContainers.Select(packed => Expand(packed, optional, context, issues) is { } placements
+        var expanded = packedContainers.Select(packed => Expand(packed, !coordinatesRequired, context, issues) is { } placements
             ? (JsonValue)((JsonObject)packed).With("placements", placements)
             : packed).ToImmutableArray();
         return ((JsonObject)result).With("containers", new JsonArray(expanded));

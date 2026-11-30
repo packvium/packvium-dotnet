@@ -43,9 +43,15 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
     public bool OrderInsensitive => true;
 
     /// <summary>
-    /// The lattice-node bound of the block start <c>fast</c> and <c>balanced</c> add:
-    /// their <c>container_plan_node_limit</c> of one would stop the enumeration before its first
-    /// block. Null for the profile's own solver, which reads the configured limit.
+    /// Lattice nodes the block start added to <c>fast</c> and <c>balanced</c> may enumerate per
+    /// mode, and the bound this solver carries under every profile but <c>quality</c>, whose
+    /// <c>container_plan_node_limit</c> is the bound instead.
+    /// </summary>
+    public const long StartNodeLimit = 100_000;
+
+    /// <summary>
+    /// The lattice-node bound of the block start <c>fast</c> and <c>balanced</c> add. Null for a
+    /// solver named in the request, which reads <see cref="NodeLimitFor"/>.
     /// </summary>
     public long? NodeLimit { get; } = nodeLimit;
 
@@ -73,12 +79,11 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
         {
             return new ExtremePointSolver(constraints).PackOne(container, sequence, items, config, stats, deadline);
         }
-        if (NodeLimit is { } limit)
+        if (NodeLimitFor(config) is var limit && limit != config.ContainerPlanNodeLimit)
         {
             config = config.WithSearchWidths(config.MaxCandidatesPerItem, config.ContainerPlanBeamWidth, limit);
         }
         SingleContainerSolution? best = null;
-        var reached = false;
         var byVolume = config.RanksByVolume;
         // Group enumerations are pure arithmetic, so the second mode and every later round reuse them.
         var lattices = new Dictionary<LatticeSummaryKey, GroupLattice>();
@@ -86,7 +91,6 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
         {
             if (deadline.Expired)
             {
-                reached = true;
                 break;
             }
             var solution = PackMode(container, sequence, items, config, stats, deadline, mode == "count", lattices);
@@ -95,16 +99,24 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
                 solution = Lookahead(container, sequence, items, config, stats, deadline, mode == "count", lattices,
                     solution);
             }
-            reached = reached || solution.TimeLimitReached;
             if (best is null || SolutionKey(solution, byVolume) < SolutionKey(best, byVolume))
             {
                 best = solution;
             }
         }
+        // Only the deadline or the effort budget marks the answer as stopped by a limit: the node
+        // limit is a search bound, and the answer it leaves is the search's own.
         return best is null
-            ? new SingleContainerSolution(new ContainerState(container, sequence), [.. items], false, reached)
-            : new SingleContainerSolution(best.State, best.Unpacked, false, reached);
+            ? new SingleContainerSolution(new ContainerState(container, sequence), [.. items], false, deadline.Stopped)
+            : new SingleContainerSolution(best.State, best.Unpacked, false, deadline.Stopped);
     }
+
+    /// <summary>
+    /// Lattice nodes one mode may enumerate: the start's own bound, <c>quality</c>'s
+    /// <c>container_plan_node_limit</c>, or <see cref="StartNodeLimit"/> under any other profile.
+    /// </summary>
+    public long NodeLimitFor(PackingConfig config) =>
+        NodeLimit ?? (config.Profile == SolverProfile.Quality ? config.ContainerPlanNodeLimit : StartNodeLimit);
 
     /// <summary>Whether every block this solver could build honours every rule of the request.</summary>
     public bool Supports(Container container, IReadOnlyList<ItemInstance> items, PackingConfig config)
@@ -145,7 +157,7 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
         var round = Round.Empty(container, sequence, items, config);
         long nodes = 0;
         var (solution, reached) = Complete(round, container, config, stats, deadline, countFirst, lattices, ref nodes);
-        return new SingleContainerSolution(solution.State, solution.Unpacked, false, reached || deadline.Expired);
+        return new SingleContainerSolution(solution.State, solution.Unpacked, false, reached || deadline.Stopped);
     }
 
     /// <summary>
@@ -206,7 +218,11 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
             {
                 break;
             }
-            Commit(round, leading[0], config, stats);
+            if (!Commit(round, leading[0], config, stats, deadline))
+            {
+                reached = true;
+                break;
+            }
         }
         return (new SingleContainerSolution(round.State, round.Unpacked(), false, reached), reached);
     }
@@ -250,7 +266,11 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
             foreach (var block in known is null ? leading : leading.Skip(1))
             {
                 var trial = round.Copy();
-                Commit(trial, block, config, stats);
+                if (!Commit(trial, block, config, stats, deadline))
+                {
+                    reached = true;
+                    break;
+                }
                 (var completion, reached) = Complete(trial, container, budget, stats, deadline, countFirst, lattices,
                     ref nodes);
                 if (reached)
@@ -272,19 +292,45 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
             {
                 (best, bestKey) = (winner.Solution, winner.Key);
             }
-            Commit(round, winner.Block, config, stats);
+            if (!Commit(round, winner.Block, config, stats, deadline))
+            {
+                break;
+            }
         }
-        return new SingleContainerSolution(best.State, best.Unpacked, false, best.TimeLimitReached || deadline.Expired);
+        return new SingleContainerSolution(best.State, best.Unpacked, false, best.TimeLimitReached || deadline.Stopped);
     }
 
-    /// <summary>Places every member of <paramref name="block"/> and carves its box out of the free spaces.</summary>
-    private static void Commit(Round round, Block block, PackingConfig config, SearchStats stats)
+    /// <summary>
+    /// Places the members of <paramref name="block"/> and carves its box out of the free spaces;
+    /// false when the effort budget stopped it. Each member is one counted candidate and
+    /// placement. When the budget has room for fewer than the whole block, the members it has
+    /// room for are placed, the budget records the stop, and the search ends here without
+    /// carving: a counter never passes its limit. O(m) per bottom-layer member, as filling is.
+    /// </summary>
+    private static bool Commit(Round round, Block block, PackingConfig config, SearchStats stats, Deadline deadline)
     {
+        var members = block.Count;
+        var (attemptCeiling, candidateCeiling) = deadline.PlacementCeilings(stats);
+        if (attemptCeiling is { } attempts)
+        {
+            members = Math.Min(members, attempts - stats.PlacementsAttempted);
+        }
+        if (candidateCeiling is { } candidates)
+        {
+            members = Math.Min(members, candidates - stats.CandidatesEvaluated);
+        }
+        members = Math.Max(0, members);
         var available = round.Remaining[block.ItemId];
-        var chosen = available.Take((int)block.Count).ToList();
-        available.RemoveRange(0, (int)block.Count);
+        var chosen = available.Take((int)members).ToList();
+        available.RemoveRange(0, (int)members);
         FillBlock(round.State, block, chosen, config.Clearance.Ticks, stats);
+        if (members < block.Count)
+        {
+            deadline.EffortStops();
+            return false;
+        }
         round.Spaces = MaximalSpaces.SubtractAll(round.Spaces, [block.Box], stats);
+        return true;
     }
 
     /// <summary>Each unique rotation of a type with its envelope and physical volume.</summary>
@@ -375,6 +421,7 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
                     {
                         stats.SearchNodesExpanded += budget;
                         nodes += budget;
+                        deadline.EffortStops();
                         reached = true;
                         return leading;
                     }
@@ -453,30 +500,30 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
             count, score) { Lead = countFirst ? -count : -usedVolume };
     }
 
+    /// <summary>
+    /// Places <paramref name="chosen"/> as the first members of <paramref name="block"/>, x fastest,
+    /// then y, then z, so a layer is filled before the one above it and a member above the bottom
+    /// layer rests on the member beneath it.
+    /// </summary>
     private static void FillBlock(ContainerState state, Block block, List<ItemInstance> chosen, long clearance,
         SearchStats stats)
     {
-        var index = 0;
-        for (long z = 0; z < block.Nz; z++)
+        var perLayer = block.Nx * block.Ny;
+        for (var index = 0; index < chosen.Count; index++)
         {
-            for (long y = 0; y < block.Ny; y++)
-            {
-                for (long x = 0; x < block.Nx; x++)
-                {
-                    var point = new Point(block.Space.Origin.X + x * block.Envelope.Length.Ticks,
-                        block.Space.Origin.Y + y * block.Envelope.Width.Ticks,
-                        block.Space.Origin.Z + z * block.Envelope.Height.Ticks);
-                    var position = new Point(point.X + clearance, point.Y + clearance, point.Z + clearance);
-                    var instance = chosen[index++];
-                    // Above its bottom layer a member rests on an identical footprint; the bottom
-                    // layer rests on whatever is there.
-                    var support = z == 0 ? MemberSupport(state, instance, point, block.Envelope) : 1.0;
-                    state.AddDirect(new Placement(instance, position, block.Rotation, block.Physical, point,
-                        block.Envelope, support));
-                    stats.CandidatesEvaluated++;
-                    stats.PlacementsAttempted++;
-                }
-            }
+            var (x, y, z) = (index % block.Nx, index / block.Nx % block.Ny, index / perLayer);
+            var point = new Point(block.Space.Origin.X + x * block.Envelope.Length.Ticks,
+                block.Space.Origin.Y + y * block.Envelope.Width.Ticks,
+                block.Space.Origin.Z + z * block.Envelope.Height.Ticks);
+            var position = new Point(point.X + clearance, point.Y + clearance, point.Z + clearance);
+            var instance = chosen[index];
+            // Above its bottom layer a member rests on an identical footprint; the bottom layer
+            // rests on whatever is there.
+            var support = z == 0 ? MemberSupport(state, instance, point, block.Envelope) : 1.0;
+            state.AddDirect(new Placement(instance, position, block.Rotation, block.Physical, point, block.Envelope,
+                support));
+            stats.CandidatesEvaluated++;
+            stats.PlacementsAttempted++;
         }
     }
 

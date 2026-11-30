@@ -25,7 +25,7 @@ public sealed class ProgramTests
             var text = File.ReadAllText(output);
             Assert.StartsWith("{\n  \"algorithm\": {", text);
             Assert.EndsWith("}\n", text);
-            Assert.Contains("\"status\": \"feasible\"", text);
+            Assert.Contains("\"status\": \"optimal\"", text);
         }
         finally
         {

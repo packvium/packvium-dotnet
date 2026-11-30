@@ -62,6 +62,9 @@ public static class RequestRules
 
     private static readonly string[] Sides = ["length", "width", "height"];
 
+    /// <summary>The item fields the request schema types boolean, in schema order.</summary>
+    private static readonly string[] ItemBooleans = ["keep_upright", "stackable", "must_be_on_floor"];
+
     private enum Kind
     {
         Length,
@@ -89,7 +92,8 @@ public static class RequestRules
         RequireUniqueIds(containers, "containers");
     }
 
-    private static string CheckUnits(JsonValue? raw)
+    /// <summary>The request's length unit, admitted with the ordinary request's error and field.</summary>
+    internal static string CheckUnits(JsonValue? raw)
     {
         if (raw is null)
         {
@@ -139,6 +143,7 @@ public static class RequestRules
         }
         OptionalRatio(configuration, "minimum_support_ratio", "/configuration", 1);
         OptionalMeasure(configuration, "clearance", "/configuration", Kind.Length, unit);
+        Optional(configuration, "require_placement_coordinates", "/configuration", Boolean);
         if (configuration.GetPresent("effort_budget") is { } effort)
         {
             var budget = RequireObject(effort, "/configuration/effort_budget");
@@ -171,6 +176,19 @@ public static class RequestRules
         Optional(item, "allowed_rotations", where, (value, field) => EachOneOf(value, field, RotationNames));
         Optional(item, "ground_contact_rule", where, (value, field) => OneOf(value, field, GroundContactRuleNames));
         Optional(item, "shape_type", where, (value, field) => OneOf(value, field, ShapeTypeNames));
+        foreach (var name in ItemBooleans)
+        {
+            Optional(item, name, where, Boolean);
+        }
+    }
+
+    /// <summary>Only JSON <c>true</c> or <c>false</c>: a truthiness reading would pack <c>"no"</c> as yes.</summary>
+    private static void Boolean(JsonValue value, string field)
+    {
+        if (value is not JsonBool)
+        {
+            throw new InvalidRequestException("wrong_type", field, "must be a boolean");
+        }
     }
 
     /// <summary>
