@@ -21,7 +21,10 @@ public enum FixtureOutcome
 }
 
 /// <param name="RankedAlternatives">The live result carried a non-empty <c>alternatives</c> list that passed its invariants.</param>
-public sealed record FixtureResult(string Name, FixtureOutcome Outcome, string Detail, bool RankedAlternatives = false);
+/// <param name="ValidatedAlternatives">Alternatives the port's validator read.</param>
+/// <param name="ComparedAlternatives">Python's alternatives this result's were held equal to.</param>
+public sealed record FixtureResult(string Name, FixtureOutcome Outcome, string Detail, bool RankedAlternatives = false,
+    int ValidatedAlternatives = 0, int ComparedAlternatives = 0);
 
 public sealed record CorpusReport(string Corpus, ImmutableArray<FixtureResult> Results)
 {
@@ -46,7 +49,9 @@ public sealed record CorpusReport(string Corpus, ImmutableArray<FixtureResult> R
             $"corpus {Corpus}",
             $"passed {Count(FixtureOutcome.Passed)}, failed {Count(FixtureOutcome.Failed)}, "
             + $"pending {Count(FixtureOutcome.Pending)}, validated without golden {Count(FixtureOutcome.Validated)}",
-            $"alternatives invariants passed: {RankedAlternativeLists} non-empty ranked list(s) checked",
+            $"alternatives passed: {RankedAlternativeLists} non-empty ranked list(s) checked, "
+            + $"{Results.Sum(result => result.ValidatedAlternatives)} alternative(s) valid, "
+            + $"{Results.Sum(result => result.ComparedAlternatives)} equal to Python's",
         }.Concat(pending).Concat(failures));
     }
 }
@@ -63,9 +68,10 @@ public static class CorpusRunner
     {
         var fixtures = Path.Combine(corpus, "conformance", "fixtures");
         var golden = Path.Combine(corpus, "conformance", "golden");
+        var raw = Path.Combine(corpus, "raw");
         var results = Directory.GetFiles(fixtures, "*.json")
             .Order(StringComparer.Ordinal)
-            .Select(path => RunOne(path, Path.Combine(golden, Path.GetFileName(path))))
+            .Select(path => RunOne(path, Path.Combine(golden, Path.GetFileName(path)), Path.Combine(raw, Path.GetFileName(path))))
             .Concat(RunRejections(Path.Combine(corpus, "conformance", "rejections")))
             .ToImmutableArray();
         return new CorpusReport(corpus, results);
@@ -103,7 +109,7 @@ public static class CorpusRunner
         }
     }
 
-    private static FixtureResult RunOne(string fixture, string goldenPath)
+    private static FixtureResult RunOne(string fixture, string goldenPath, string referencePath)
     {
         var name = Path.GetFileName(fixture);
         try
@@ -116,17 +122,24 @@ public static class CorpusRunner
                 return new FixtureResult(name, FixtureOutcome.Failed, string.Join("; ", problems));
             }
             var ranked = result.Get("alternatives") is JsonArray { Items.IsEmpty: false };
-            if (!File.Exists(goldenPath))
+            var hasGolden = File.Exists(goldenPath);
+            // A result without a golden depends on host speed, so its runners-up owe validity only.
+            var alternatives = AlternativesParity.Check(request, result, hasGolden ? referencePath : null);
+            if (!alternatives.Problems.IsEmpty)
+            {
+                return new FixtureResult(name, FixtureOutcome.Failed, string.Join("; ", alternatives.Problems));
+            }
+            if (!hasGolden)
             {
                 var status = ((JsonString)result.Require("status")).Value;
                 return status == "invalid_result"
                     ? new FixtureResult(name, FixtureOutcome.Failed, "the port's own validator refused its result")
-                    : new FixtureResult(name, FixtureOutcome.Validated, status, ranked);
+                    : new FixtureResult(name, FixtureOutcome.Validated, status, ranked, alternatives.Validated);
             }
             var actual = SemanticResult.Canonicalize(SemanticResult.Project(result)) + "\n";
             var expected = File.ReadAllText(goldenPath);
             return actual == expected
-                ? new FixtureResult(name, FixtureOutcome.Passed, string.Empty, ranked)
+                ? new FixtureResult(name, FixtureOutcome.Passed, string.Empty, ranked, alternatives.Validated, alternatives.Compared)
                 : new FixtureResult(name, FixtureOutcome.Failed, FirstDifference(expected, actual));
         }
         catch (NotYetPortedException pending)

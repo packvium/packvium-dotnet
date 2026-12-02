@@ -34,7 +34,7 @@ public static class LoadPropagation
             {
                 var share = position == supports.Length - 1
                     ? downward - assigned
-                    : IntMath.ToLong(checked(downward * supports[position].Area) / totalArea);
+                    : IntMath.MulDiv(downward, supports[position].Area, totalArea);
                 assigned += share;
                 loads[supports[position].Index] = checked(loads[supports[position].Index] + share);
             }
@@ -75,7 +75,7 @@ public static class LoadPropagation
                 continue;
             }
             var box = units[index].Box;
-            var footprint = (Int128)(box.X2 - box.Origin.X) * (box.Y2 - box.Origin.Y);
+            var footprint = units[index].FootprintTicks2 ?? (Int128)(box.X2 - box.Origin.X) * (box.Y2 - box.Origin.Y);
             if (Compression.AppliedPressure(new Weight(loads[index]), footprint).ExceedsKpa(limit))
             {
                 return ("crush_violation", units[index].Label);
@@ -165,7 +165,7 @@ public static class LoadPropagation
         for (var index = 0; index < units.Count; index++)
         {
             var total = (Int128)units[index].WeightTicks + loads[index];
-            if (checked(total * SquareMetreTicks) > checked(density * units[index].Box.Dimensions.BaseArea))
+            if (IntMath.ProductExceeds(total, SquareMetreTicks, density, units[index].Box.Dimensions.BaseArea))
             {
                 return ("stack_density_exceeded", units[index].Label);
             }

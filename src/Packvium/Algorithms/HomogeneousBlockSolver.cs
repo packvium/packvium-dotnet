@@ -503,38 +503,65 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
     /// <summary>
     /// Places <paramref name="chosen"/> as the first members of <paramref name="block"/>, x fastest,
     /// then y, then z, so a layer is filled before the one above it and a member above the bottom
-    /// layer rests on the member beneath it.
+    /// layer rests on the member beneath it. The bottom layer's supporters are found once, the boxes
+    /// whose tops meet the block's base under its footprint, so the fill is O(n + m s) for n placements,
+    /// m members and s supporters, not a support scan of the whole scene per member.
     /// </summary>
     private static void FillBlock(ContainerState state, Block block, List<ItemInstance> chosen, long clearance,
         SearchStats stats)
     {
         var perLayer = block.Nx * block.Ny;
+        var (dx, dy, dz) = (block.Envelope.Length.Ticks, block.Envelope.Width.Ticks, block.Envelope.Height.Ticks);
+        var origin = block.Space.Origin;
+        var supporters = chosen.Count > 0 && origin.Z > 0
+            ? BaseSupporters(state, origin, origin.X + block.Nx * dx, origin.Y + block.Ny * dy)
+            : [];
         for (var index = 0; index < chosen.Count; index++)
         {
             var (x, y, z) = (index % block.Nx, index / block.Nx % block.Ny, index / perLayer);
-            var point = new Point(block.Space.Origin.X + x * block.Envelope.Length.Ticks,
-                block.Space.Origin.Y + y * block.Envelope.Width.Ticks,
-                block.Space.Origin.Z + z * block.Envelope.Height.Ticks);
+            var point = new Point(origin.X + x * dx, origin.Y + y * dy, origin.Z + z * dz);
             var position = new Point(point.X + clearance, point.Y + clearance, point.Z + clearance);
-            var instance = chosen[index];
             // Above its bottom layer a member rests on an identical footprint; the bottom layer
             // rests on whatever is there.
-            var support = z == 0 ? MemberSupport(state, instance, point, block.Envelope) : 1.0;
-            state.AddDirect(new Placement(instance, position, block.Rotation, block.Physical, point, block.Envelope,
+            var support = z == 0 && origin.Z > 0
+                ? DecimalRendering.TrueDivide(SupportedArea(supporters, point.X, point.Y, point.X + dx, point.Y + dy),
+                    block.Envelope.BaseArea)
+                : 1.0;
+            state.AddDirect(new Placement(chosen[index], position, block.Rotation, block.Physical, point, block.Envelope,
                 support));
             stats.CandidatesEvaluated++;
             stats.PlacementsAttempted++;
         }
     }
 
-    /// <summary>The share of a member's base that rests on the floor or on a box beneath it.</summary>
-    private static double MemberSupport(ContainerState state, ItemInstance instance, Point point, Dimensions envelope)
+    /// <summary>The envelopes whose tops lie on the block's base and overlap its footprint. O(n).</summary>
+    private static List<AxisAlignedBox> BaseSupporters(ContainerState state, Point origin, long x2, long y2)
     {
-        if (point.Z == 0)
+        var supporters = new List<AxisAlignedBox>();
+        foreach (var existing in state.Placements)
         {
-            return 1.0;
+            var box = existing.EnvelopeBox;
+            if (box.Z2 == origin.Z && box.X2 > origin.X && box.Origin.X < x2 && box.Y2 > origin.Y && box.Origin.Y < y2)
+            {
+                supporters.Add(box);
+            }
         }
-        var support = DirectSupportView.For(state.Placements, instance, new AxisAlignedBox(point, envelope));
-        return DecimalRendering.TrueDivide(support.SupportingArea, envelope.BaseArea);
+        return supporters;
+    }
+
+    /// <summary>The area of one bottom member's base resting on <paramref name="supporters"/>. O(s).</summary>
+    private static Int128 SupportedArea(List<AxisAlignedBox> supporters, long x1, long y1, long x2, long y2)
+    {
+        Int128 area = 0;
+        foreach (var other in supporters)
+        {
+            var width = Math.Min(x2, other.X2) - Math.Max(x1, other.Origin.X);
+            var depth = Math.Min(y2, other.Y2) - Math.Max(y1, other.Origin.Y);
+            if (width > 0 && depth > 0)
+            {
+                area += (Int128)width * depth;
+            }
+        }
+        return area;
     }
 }

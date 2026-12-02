@@ -62,6 +62,8 @@ public static class RequestRules
 
     private static readonly string[] Sides = ["length", "width", "height"];
 
+    private static readonly string[] Axes = ["x", "y", "z"];
+
     /// <summary>The item fields the request schema types boolean, in schema order.</summary>
     private static readonly string[] ItemBooleans = ["keep_upright", "stackable", "must_be_on_floor"];
 
@@ -90,6 +92,7 @@ public static class RequestRules
             CheckContainer(containers.Items[index], JsonPointer.Of("containers", index), unit);
         }
         RequireUniqueIds(containers, "containers");
+        TotalWeight(items, containers);
     }
 
     /// <summary>The request's length unit, admitted with the ordinary request's error and field.</summary>
@@ -230,7 +233,7 @@ public static class RequestRules
         var container = RequireObject(raw, where);
         RequiredString(container, "id", where);
         OptionalInteger(container, "quantity", where, 1);
-        Dimensions(Required(container, "inner_dimensions", where), where + "/inner_dimensions", unit);
+        var inner = Dimensions(Required(container, "inner_dimensions", where), where + "/inner_dimensions", unit);
         Optional(container, "outer_dimensions", where, (value, field) => Dimensions(value, field, unit));
         foreach (var name in (ReadOnlySpan<string>)["tare_weight", "max_payload", "max_stack_density"])
         {
@@ -242,7 +245,7 @@ public static class RequestRules
         Optional(container, "access_directions", where, AccessDirections);
         Optional(container, "tag_limits", where, TagLimits);
         Optional(container, "rate_table", where, RateTable);
-        Optional(container, "obstacles", where, (value, field) => Obstacles(value, field, unit));
+        Optional(container, "obstacles", where, (value, field) => Obstacles(value, field, unit, inner));
         Optional(container, "deformable_boundary", where, (value, field) => DeformableBoundary(container, value, field, where));
         Optional(container, "made_to_measure", where, (value, field) => MadeToMeasureRules(container, value, field, where, unit));
     }
@@ -301,7 +304,7 @@ public static class RequestRules
         Required(machine, "increment", field);
         foreach (var name in (ReadOnlySpan<string>)["minimum", "increment", "outer_allowance"])
         {
-            Optional(machine, name, field, (value, at) => Dimensions(value, at, unit));
+            Optional(machine, name, field, (value, at) => Dimensions(value, at, unit, positive: false));
         }
         OptionalInteger(machine, "cost_per_square_metre_minor", field, 0);
         OptionalMeasure(machine, "tare_per_square_metre", field, Kind.Weight, "g");
@@ -351,13 +354,40 @@ public static class RequestRules
             Measures.Length(sides.Require("width"), unit).Ticks, Measures.Length(sides.Require("height"), unit).Ticks);
     }
 
-    private static void Dimensions(JsonValue raw, string where, string unit)
+    /// <summary>
+    /// A box's three sides, each a measure, then what they enclose. A box that holds or is something
+    /// has no empty side; a made-to-measure step states its own rule for zero. Returns the ticks. O(1).
+    /// </summary>
+    private static Triple Dimensions(JsonValue raw, string where, string unit, bool positive = true)
     {
         var sides = RequireObject(raw, where);
-        foreach (var side in Sides)
+        Span<long> ticks = stackalloc long[3];
+        for (var axis = 0; axis < 3; axis++)
         {
-            Measure(Required(sides, side, where), new Field(where, side), Kind.Length, unit);
+            var field = new Field(where, Sides[axis]);
+            ticks[axis] = Measure(Required(sides, Sides[axis], where), field, Kind.Length, unit);
+            if (positive && ticks[axis] == 0)
+            {
+                throw new InvalidRequestException("invalid_value", field.ToString(), "must be positive");
+            }
         }
+        var box = new Triple(ticks[0], ticks[1], ticks[2]);
+        AdmissionCeiling.Enclosure(box, where);
+        return box;
+    }
+
+    /// <summary>
+    /// The total over the raw request, once every item and container has passed its own rules. An
+    /// absent or null quantity counts once: the reference fails outright on a null one.
+    /// </summary>
+    private static void TotalWeight(JsonArray items, JsonArray containers)
+    {
+        static long WeightOf(JsonObject holder, string name) =>
+            holder.GetPresent(name) is { } value ? Measures.Weight(value).Ticks : 0;
+        AdmissionCeiling.TotalWeightTicks(
+            items.Items.Select(raw => (JsonObject)raw)
+                .Select(item => (WeightOf(item, "weight"), JsonValues.WholeNumber(item.GetPresent("quantity")) ?? 1)),
+            containers.Items.Select(raw => WeightOf((JsonObject)raw, "tare_weight")));
     }
 
     /// <summary>
@@ -416,22 +446,54 @@ public static class RequestRules
         OptionalInteger(table, "fuel_surcharge_permille", where, 0);
     }
 
-    private static void Obstacles(JsonValue raw, string where, string unit)
+    private static void Obstacles(JsonValue raw, string where, string unit, Triple inner)
     {
         var entries = RequireList(raw, where);
         for (var index = 0; index < entries.Items.Length; index++)
         {
             var at = where + JsonPointer.Of(index);
             var obstacle = RequireObject(entries.Items[index], at);
-            if (obstacle.GetPresent("origin") is { } origin)
+            PlacedBox(obstacle, at, unit, inner);
+            if (obstacle.GetPresent("additional_boxes") is not { } extra)
             {
-                var point = RequireObject(origin, at + "/origin");
-                foreach (var axis in (ReadOnlySpan<string>)["x", "y", "z"])
+                continue;
+            }
+            var boxes = at + JsonPointer.Of("additional_boxes");
+            var list = RequireList(extra, boxes);
+            for (var position = 0; position < list.Items.Length; position++)
+            {
+                var part = boxes + JsonPointer.Of(position);
+                PlacedBox(RequireObject(list.Items[position], part), part, unit, inner);
+            }
+        }
+    }
+
+    /// <summary>
+    /// An optional <c>origin</c> and required <c>dimensions</c>: an obstacle, or one more box of it,
+    /// read in the request's unit like every other length, and lying inside the container. A null
+    /// origin or coordinate is zero. O(1).
+    /// </summary>
+    private static void PlacedBox(JsonObject box, string at, string unit, Triple inner)
+    {
+        Span<long> start = stackalloc long[3];
+        if (box.GetPresent("origin") is { } origin)
+        {
+            var point = RequireObject(origin, at + "/origin");
+            for (var axis = 0; axis < 3; axis++)
+            {
+                if (point.GetPresent(Axes[axis]) is { } coordinate)
                 {
-                    OptionalMeasure(point, axis, at + "/origin", Kind.Length, unit);
+                    start[axis] = Measure(coordinate, new Field(at + "/origin", Axes[axis]), Kind.Length, unit);
                 }
             }
-            Dimensions(Required(obstacle, "dimensions", at), at + "/dimensions", unit);
+        }
+        var sides = Dimensions(Required(box, "dimensions", at), at + "/dimensions", unit);
+        for (var axis = 0; axis < 3; axis++)
+        {
+            if (start[axis] + sides[axis] > inner[axis])
+            {
+                throw new InvalidRequestException("invalid_value", at, "lies outside inner_dimensions");
+            }
         }
     }
 
@@ -505,13 +567,17 @@ public static class RequestRules
     private static JsonArray RequireList(JsonValue value, Field field) =>
         value as JsonArray ?? throw new InvalidRequestException("wrong_type", field.ToString(), "must be a list");
 
-    /// <summary>A measure is an integer, a string or <c>{value, unit}</c>, and never negative.</summary>
-    private static void Measure(JsonValue value, Field field, Kind kind, string unit)
+    /// <summary>
+    /// A measure is an integer, a string or <c>{value, unit}</c>, and never negative; a length is at
+    /// most <see cref="AdmissionCeiling.MaxLengthTicks"/> ticks and a weight at most
+    /// <see cref="AdmissionCeiling.MaxWeightTicks"/>. Returns its ticks.
+    /// </summary>
+    private static long Measure(JsonValue value, Field field, Kind kind, string unit)
     {
         var shaped = value switch
         {
             JsonInteger or JsonString or JsonObject => true,
-            JsonFloat => JsonValues.WholeNumber(value) is not null,
+            JsonFloat => JsonValues.WholeNumber(value) is not null || WholeBeyondExact(value),
             _ => false,
         };
         if (!shaped)
@@ -530,9 +596,30 @@ public static class RequestRules
                 throw new InvalidRequestException("invalid_unit", field.ToString(), $"has an unknown unit {JsonValues.Spelling(stated)}");
             }
         }
+        var amount = value is JsonObject wrapped ? wrapped.Require("value") : value;
+        if (WholeBeyondExact(amount))
+        {
+            // Past 2^53 - 1 a JSON number is the same whole number to every engine however its parser
+            // stored it: a length that large is past the ceiling in every unit, and a weight that large
+            // must be a string, which every engine reads exactly.
+            if (IsNegative(amount))
+            {
+                throw new InvalidRequestException("negative_measure", field.ToString(), "cannot be negative");
+            }
+            throw kind == Kind.Length
+                ? AdmissionCeiling.AboveMaximum(field.ToString(), AdmissionCeiling.MaxLengthText)
+                : new InvalidRequestException("invalid_value", field.ToString(),
+                    $"must be written as a string past {AdmissionCeiling.MaxLengthText}");
+        }
+        long ticks;
         try
         {
-            _ = kind == Kind.Length ? Measures.Length(value, unit).Ticks : Measures.Weight(value, unit).Ticks;
+            ticks = kind == Kind.Length ? Measures.Length(value, unit).Ticks : Measures.Weight(value, unit).Ticks;
+        }
+        catch (TickRangeException)
+        {
+            throw AdmissionCeiling.AboveMaximum(field.ToString(),
+                kind == Kind.Length ? AdmissionCeiling.MaxLengthText : AdmissionCeiling.MaxWeightText);
         }
         catch (Exception error) when (error is ArgumentException or ArithmeticException or FormatException
                                           or KeyNotFoundException)
@@ -543,7 +630,27 @@ public static class RequestRules
             }
             throw new InvalidRequestException("wrong_type", field.ToString(), "must be a measure");
         }
+        if (kind == Kind.Length && ticks > AdmissionCeiling.MaxLengthTicks)
+        {
+            throw AdmissionCeiling.AboveMaximum(field.ToString(), AdmissionCeiling.MaxLengthText);
+        }
+        return ticks;
     }
+
+    /// <summary>A whole JSON number, integer or integral float, past 2^53 - 1 either way.</summary>
+    private static bool WholeBeyondExact(JsonValue value) => value switch
+    {
+        JsonInteger integer => BigInteger.Abs(integer.Value) > CanonicalJsonWriter.MaxExactMagnitude,
+        JsonFloat number => double.IsInteger(number.Value) && Math.Abs(number.Value) > CanonicalJsonWriter.MaxExactMagnitude,
+        _ => false,
+    };
+
+    private static bool IsNegative(JsonValue value) => value switch
+    {
+        JsonInteger integer => integer.Value.Sign < 0,
+        JsonFloat number => number.Value < 0,
+        _ => false,
+    };
 
     // ------------------------------------------------------------------------- plumbing
 

@@ -42,6 +42,8 @@ internal static class RequestObjects
             CheckContainer(containers[index], RequestPointer.Of("containers", index));
         }
         RequireUniqueIds(containers.Select(container => container.Id), "containers");
+        AdmissionCeiling.TotalWeightTicks(items.Select(item => (item.Weight.Ticks, (long)item.Quantity)),
+            containers.Select(container => container.TareWeight.Ticks));
         for (var index = 0; index < fixedPlacements.Count; index++)
         {
             CheckFixedPlacement(fixedPlacements[index], index);
@@ -69,6 +71,7 @@ internal static class RequestObjects
         {
             Optional(value, Configuration + RequestPointer.Of(name), minimum);
         }
+        AdmissionCeiling.LengthTicks(config.Clearance.Ticks, Configuration + RequestPointer.Of("clearance"));
         Ratio(config.MinimumSupportRatio, Configuration + RequestPointer.Of("minimum_support_ratio"));
         if (config.EffortBudget is not { } budget)
         {
@@ -90,6 +93,12 @@ internal static class RequestObjects
     private static void CheckItem(Item item, string where)
     {
         Integer(item.Quantity, where + RequestPointer.Of("quantity"), 1);
+        // A weight is a 64-bit tick count here, so only lengths can pass their ceiling.
+        AdmissionCeiling.BoxTicks(Triple.Of(item.Dimensions), where + RequestPointer.Of("dimensions"));
+        if (item.NestingHeight is { } nesting)
+        {
+            AdmissionCeiling.LengthTicks(nesting.Ticks, where + RequestPointer.Of("nesting_height"));
+        }
         Optional(item.MaxStackedItems, where + RequestPointer.Of("max_stacked_items"), 1);
         Optional(item.StopIndex, where + RequestPointer.Of("stop_index"), 0);
         Optional(item.Value, where + RequestPointer.Of("value"), 0);
@@ -110,6 +119,11 @@ internal static class RequestObjects
     private static void CheckContainer(Container container, string where)
     {
         Optional(container.Quantity, where + RequestPointer.Of("quantity"), 1);
+        AdmissionCeiling.BoxTicks(Triple.Of(container.InnerDimensions), where + RequestPointer.Of("inner_dimensions"));
+        if (container.OuterDimensions is { } outer)
+        {
+            AdmissionCeiling.BoxTicks(Triple.Of(outer), where + RequestPointer.Of("outer_dimensions"));
+        }
         Optional(container.MaxItems, where + RequestPointer.Of("max_items"), 1);
         Integer(container.CostMinor, where + RequestPointer.Of("cost_minor"), 0);
         Ratio(container.VoidFillReserveRatio, where + RequestPointer.Of("void_fill_reserve_ratio"));
@@ -174,6 +188,11 @@ internal static class RequestObjects
     {
         var field = where + RequestPointer.Of("made_to_measure");
         var price = field + RequestPointer.Of("cost_per_square_metre_minor");
+        foreach (var (name, sides) in (ReadOnlySpan<(string, Triple)>)
+                 [("minimum", machine.Minimum), ("increment", machine.Increment), ("outer_allowance", machine.OuterAllowance)])
+        {
+            AdmissionCeiling.BoxTicks(sides, field + RequestPointer.Of(name));
+        }
         Integer(machine.CostPerSquareMetreMinor, price, 0);
         if (container.OuterDimensions is not null)
         {

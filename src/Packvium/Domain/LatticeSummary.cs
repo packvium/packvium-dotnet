@@ -56,11 +56,13 @@ public sealed record LatticeSummary
 
     public long WeightTicks { get; }
 
-    private long PerLayer => Nx * Ny;
+    /// <summary>Exact: a tiny item in a vast container has more slots per layer than 64 bits hold.</summary>
+    private Int128 PerLayer => (Int128)Nx * Ny;
 
-    public long FullLayers => Count / PerLayer;
+    /// <summary>No larger than <see cref="Count"/>, so it is a <c>long</c> again.</summary>
+    public long FullLayers => (long)(Count / PerLayer);
 
-    public long Remainder => Count % PerLayer;
+    public long Remainder => (long)(Count % PerLayer);
 
     public long LayersUsed => FullLayers + (Remainder != 0 ? 1 : 0);
 
@@ -98,7 +100,7 @@ public sealed record LatticeSummary
         for (long index = 0; index < Count; index++)
         {
             var point = new Point(index % Nx * Envelope.Length.Ticks, index / Nx % Ny * Envelope.Width.Ticks,
-                index / PerLayer * LayerStep);
+                (long)(index / PerLayer) * LayerStep);
             var position = new Point(point.X + ClearanceTicks, point.Y + ClearanceTicks, point.Z + ClearanceTicks);
             placements.Add(new Placement(items[checked((int)index)], position, Rotation, Physical, point, Envelope));
         }

@@ -237,11 +237,12 @@ public static class RequestReader
 
     private static AxisAlignedBox Box(JsonObject raw, string unit)
     {
-        var origin = PythonCoercion.Object(raw.Get("origin") ?? Empty);
+        // A null origin, and a null coordinate in one, is zero.
+        var origin = PythonCoercion.Object(raw.GetPresent("origin") ?? Empty);
         var zero = new JsonInteger(0);
         return new AxisAlignedBox(
-            new Point(Measures.Length(origin.Get("x") ?? zero, unit).Ticks, Measures.Length(origin.Get("y") ?? zero, unit).Ticks,
-                Measures.Length(origin.Get("z") ?? zero, unit).Ticks),
+            new Point(Measures.Length(origin.GetPresent("x") ?? zero, unit).Ticks,
+                Measures.Length(origin.GetPresent("y") ?? zero, unit).Ticks, Measures.Length(origin.GetPresent("z") ?? zero, unit).Ticks),
             Measures.Dimensions(raw.Require("dimensions"), unit));
     }
 
@@ -250,8 +251,9 @@ public static class RequestReader
         var obstacles = PythonCoercion.Iterate(raw.Get("obstacles") ?? new JsonArray([])).Select(value =>
         {
             var obstacle = PythonCoercion.Object(value);
-            return new Obstacle(PythonCoercion.Str(obstacle.Require("id")), Box(obstacle, unit),
-                PythonCoercion.Iterate(obstacle.Get("additional_boxes") ?? new JsonArray([]))
+            // `str()` of whatever the id is: no rule types it, and it never reaches a result.
+            return new Obstacle(PythonRepr.Str(obstacle.Require("id")), Box(obstacle, unit),
+                PythonCoercion.Iterate(obstacle.GetPresent("additional_boxes") ?? new JsonArray([]))
                     .Select(box => Box(PythonCoercion.Object(box), unit)).ToImmutableArray());
         }).ToImmutableArray();
         return new Container(

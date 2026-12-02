@@ -99,10 +99,18 @@ public sealed class Deadline
         return true;
     }
 
-    public Deadline Slice(long parts)
+    public Deadline Slice(long parts) => Share(1, parts);
+
+    /// <summary>
+    /// <paramref name="weight"/> / <paramref name="total"/> of what is left, never below the minimum
+    /// slice; all of it when this is the last share. The product is formed in 128 bits. O(1).
+    /// </summary>
+    public Deadline Share(long weight, long total)
     {
         var remaining = RemainingNs;
-        var limit = parts <= 1 ? remaining : Math.Max(Units.IntMath.FloorDiv(remaining, parts), Math.Min(remaining, MinimumSliceNs));
+        var limit = total <= weight
+            ? remaining
+            : Math.Max((long)Units.IntMath.FloorDiv((Int128)remaining * weight, total), Math.Min(remaining, MinimumSliceNs));
         return new Deadline(0, limit, clock, effortBudget, stats);
     }
 

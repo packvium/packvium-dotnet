@@ -9,14 +9,14 @@ return identical results at the same version; Rust and JavaScript return a valid
 above the objective floor. Every release is checked against the reference engine, the Python
 package `packvium`, byte for byte.
 
-> **Version 1.8.0.** This release corresponds to Packvium 1.8.0 in the other languages, and
-> it was checked against the 1.8.0 conformance corpus: every packing request, every commerce case,
+> **Version 1.9.0.** This release corresponds to Packvium 1.9.0 in the other languages, and
+> it was checked against the 1.9.0 conformance corpus: every packing request, every commerce case,
 > every execution plan, every operator-lock scenario, every operational-artifact case, every
 > malformed-request case, every plan-revision case, every case that pins the
 > unsupported-placements warning or an unpacked reason, every objective-bound case, and every
 > result-validation case.
 > Field names, status codes and the objective vector stay the same for all of 1.x.
-> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.8.0/docs/GUARANTEES.md)
+> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.9.0/docs/GUARANTEES.md)
 > before relying on a result.
 
 ## Contents
@@ -47,7 +47,7 @@ package `packvium`, byte for byte.
 ## Install
 
 ```bash
-dotnet add package Packvium --version 1.8.0
+dotnet add package Packvium --version 1.9.0
 ```
 
 The package targets **.NET 8** (`net8.0`) and **.NET 10** (`net10.0`), and has no runtime
@@ -141,6 +141,18 @@ search runs. `Code` is `invalid_request`, `Reason` one of a closed set every eng
 the bad value, and the message the same text in every engine:
 `invalid_request: /items/0/quantity: must be at least 1`. Every `minimum` of the request schema
 is a floor, and no length or weight may be negative.
+
+Every request is held to the same ceilings in every engine, on the JSON path and on objects:
+a length of at most 2^53 - 1 ticks (`above_maximum`, `must be at most 9007199254740991
+ticks`), a box, container or cut-to-measure step enclosing at most 10^30 cubic ticks (`must
+enclose at most 10^30 cubic ticks`), and a shipment whose weight times quantity, with the
+heaviest container tare, stays within 2^63 - 1 weight ticks (at `/items`, `must weigh at most
+9223372036854775807 ticks in all, with the heaviest tare`). A weight written as a JSON number
+past 2^53 - 1 must be written as a string. A side of zero is `invalid_value`, `must be positive`;
+cut-to-measure sizes keep their own rules, and `outer_allowance` may be zero. An obstacle box, or one of its
+`additional_boxes`, that does not lie inside its container is refused at that box's pointer as
+`lies outside inner_dimensions`; a null `origin` or coordinate is zero and a null
+`additional_boxes` is empty. Inside the ceilings, areas, volumes and moments are exact.
 
 Every closed vocabulary of the schema is refused as `not_allowed` at its pointer: rotations,
 `shape_type`, `ground_contact_rule`, `configuration.solvers`, the output and dimensional-weight
@@ -380,6 +392,15 @@ empty list means the result is valid. A result that is not the contract's shape 
 `MalformedResultException`, whose `Kind` is `contract` or `shape`; a request whose boolean field
 holds anything but `true`, `false` or `null`, or whose `units` is not an object or names an
 unknown length unit, is a `contract` refusal naming the field.
+
+Support and load are judged as the engines enforce them. Once a support ratio applies, a raised
+item resting on at most half its base must have its base centroid inside the convex hull of
+its contact areas (`centre_of_gravity_unsupported`). `max_top_load` is held against the whole
+stack an item bears, each item's weight shared among its bearers by contact area, so a deck
+heavier than each pier's limit is valid when the piers share it (`top_load_exceeded`, `<id>
+bears <load> ticks (limit <limit>)`). Crush and a compressible item's occupied volume use the
+item's own footprint, not the clearance around it, and a nesting pair under a clearance shares
+twice the clearance less of its height.
 
 The validator recomputes the optimality lower bound from the request with its own copy of the
 formulas. A stated `lower_bound` or gap that disagrees is `optimality_bound_mismatch` or
@@ -727,24 +748,26 @@ The same input and seed always give the same result, on every machine and every 
 ## Guarantees
 
 The guarantees are the same as in every Packvium engine, and
-[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.8.0/docs/GUARANTEES.md)
+[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.9.0/docs/GUARANTEES.md)
 states them. Every release of this package is checked against the shared Packvium conformance
 corpus for that version, which lives outside this repository:
 
-- **Packing.** All 457 packing requests with a recorded answer give the reference engine's
+- **Packing.** All 473 packing requests with a recorded answer give the reference engine's
   result byte for byte in canonical form, the optimality bound and gap included, and all 12
   requests that must be refused are refused with the expected message. Every case of the shared
   objective-bound scene gives its bound.
-- **Everything built from a result.** The execution plan of every one of those 457 results,
-  all 478 operational-artifact cases (JSON, CSV and HTML, or the expected error code), all 102
+- **Everything built from a result.** The execution plan of every one of those 473 results,
+  all 494 operational-artifact cases (JSON, CSV and HTML, or the expected error code), all 102
   plan-revision cases and all six operator-lock cases give the reference engine's bytes.
-- **Requests and commerce.** All 238 malformed requests are refused with the reference engine's
+- **Requests and commerce.** All 304 malformed requests are refused with the reference engine's
   code, reason, field and message, built as JSON and, wherever objects can hold them, as
-  objects, and all 55 commerce cases give its answer.
+  objects, and all 76 commerce cases give its answer.
 - **Warnings and reasons.** The 3 cases that pin the unsupported-placements warning and the 12
   that pin an unpacked reason give the expected warning and reasons.
 - **Result validation.** `ResultValidation.Validate` gives the reference validator's issues, or
-  its refusal, on every one of the 5554 pairs of the shared validation suite.
+  its refusal, on every case of the shared full result-validation suite. Every
+  runner-up in `alternatives` is valid and equal to the reference engine's, and a request
+  respelled in other units gets the same answer in ticks.
 
 In this repository, `dotnet test` runs the unit tests, the CLI tests and every example; the
 tests that need the conformance corpus skip and say why.
@@ -754,9 +777,12 @@ tests that need the conformance corpus skip and say why.
 Valid requests get identical results. This package differs in a few places, none of which the
 conformance corpus reaches:
 
-- **64-bit ticks.** Lengths and weights are stored as 64-bit ticks, as in PHP. If a value would
-  overflow, the request is refused, whereas Python would keep calculating with larger
-  integers.
+- **64-bit ticks.** Lengths and weights are stored as 64-bit ticks, as in PHP. The shared
+  ceilings refuse every larger measure a request can carry, at the same pointer and with the same
+  message as Python. What remains is a fixed-placement position or a `seed` past the 64-bit
+  range, a domain object built with a side or weight past it, and a dimensional weight past it
+  under `shipping_cost` or `lowest_landed_cost`: this package refuses or stops on them, whereas
+  Python would keep calculating with larger integers.
 - **Schema-invalid input is refused.** A few such values are refused where Python would happen
   to coerce them, for example a non-string tag.
 - **No parallel portfolio.** It can only be enabled programmatically, never from a request, so
@@ -766,7 +792,7 @@ conformance corpus reaches:
 ## Versioning
 
 The package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and each
-version matches the Packvium release of the same number: 1.8.0 here passes the 1.8.0
+version matches the Packvium release of the same number: 1.9.0 here passes the 1.9.0
 conformance corpus. The request and result formats, status codes and the objective vector are
 frozen for all of 1.x. What changed in each release is in the
 [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md).

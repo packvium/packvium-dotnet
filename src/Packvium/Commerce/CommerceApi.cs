@@ -88,6 +88,10 @@ public static class CommerceApi
         Keys(fields, "request", ["catalog_id", "resolved_at"], ["version", "as_of"]);
         var catalogId = Text(fields.Get("catalog_id"), "request.catalog_id");
         var resolvedAt = Integer(fields.Get("resolved_at"), "request.resolved_at");
+        if (resolvedAt < 0)
+        {
+            throw Fail("request.resolved_at", "cannot be negative");
+        }
         var version = fields.GetPresent("version") is { } pinned ? Integer(pinned, "request.version") : (BigInteger?)null;
         var asOf = fields.GetPresent("as_of") is { } instant ? Integer(instant, "request.as_of") : (BigInteger?)null;
         if (version is not null && asOf is not null)

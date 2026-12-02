@@ -29,12 +29,37 @@ public sealed class RequestObjectsCorpusTests
     private const string ConstructorFirst = "two faults: a constructor refuses its own value as the object is built, "
                                             + "before Pack walks the request in the JSON order";
     private const string Units = "the request's length unit is an argument of each measure, not an object packed";
+    private const string CeilingSecond = "a length past the admission ceiling also breaks its constructor's own rule, "
+                                         + "which refuses it as the object is built, before Pack reaches the ceiling";
+    private const string NumberRule = "a JSON number past 2^53 - 1 is a rule of the JSON text; an object holds the exact integer";
+    private const string SixtyFourBit = "ticks are 64-bit: a measure past that range refuses itself as it is built, "
+                                        + "where the reference holds it and Pack refuses it at the ceiling";
+    private const string NoPoint = "a Point cannot hold anything but its coordinates";
     private const string NegativePosition = "a Point cannot hold a negative coordinate; the measure it is read with "
                                             + "refuses it as negative_measure, where the JSON path names the placement";
 
     /// <summary>Cases with no object form: the value cannot be held, or the adapter changes it.</summary>
     private static readonly Dictionary<string, string> NotObjects = new(StringComparer.Ordinal)
     {
+        ["obstacle-origin-false"] = NoPoint,
+        ["obstacle-origin-zero"] = NoPoint,
+        ["obstacle-origin-nonempty-list"] = NoPoint,
+        ["obstacle-origin-empty-string"] = NoPoint,
+        ["obstacle-additional-origin-false"] = NoPoint,
+        ["obstacle-additional-origin-zero"] = NoPoint,
+        ["obstacle-additional-origin-nonempty-list"] = NoPoint,
+        ["obstacle-additional-origin-empty-string"] = NoPoint,
+        ["obstacle-additional-boxes-not-list"] = "an Obstacle holds its additional boxes as a sequence",
+        ["item-side-whole-beyond-exact"] = SixtyFourBit,
+        ["item-side-beyond-native-integers"] = SixtyFourBit,
+        ["item-side-vast-mixed-fraction"] = SixtyFourBit,
+        ["item-side-vast-with-a-unit-suffix"] = SixtyFourBit,
+        ["item.weight=2^63 ticks"] = SixtyFourBit,
+        ["item.max_top_load=2^63 ticks"] = SixtyFourBit,
+        ["container.tare_weight=2^63 ticks"] = SixtyFourBit,
+        ["container.max_payload=2^63 ticks"] = SixtyFourBit,
+        ["container.max_stack_density=2^63 ticks"] = SixtyFourBit,
+        ["container.made_to_measure.tare_per_square_metre=2^63 ticks"] = SixtyFourBit,
         ["request-not-object"] = "a request that is not an object has no objects",
         ["items-missing"] = "Pack takes the items as an argument",
         ["items-not-list"] = "Pack takes the items as a sequence of Item",
@@ -110,10 +135,26 @@ public sealed class RequestObjectsCorpusTests
                                                          + "value, before the PackingConfig that holds it",
         ["an-item-quantity-before-its-booleans"] = "two faults: a flag is read while the Item's arguments are built, "
                                                    + "before the Item refuses its quantity",
+        ["item.nesting_height=2^53 ticks"] = CeilingSecond,
+        ["container.made_to_measure.minimum.length=2^53 ticks"] = CeilingSecond,
+        ["container.made_to_measure.minimum.width=2^53 ticks"] = CeilingSecond,
+        ["container.made_to_measure.minimum.height=2^53 ticks"] = CeilingSecond,
+        ["container.made_to_measure.increment.length=2^53 ticks"] = CeilingSecond,
+        ["container.made_to_measure.increment.height=2^53 ticks"] = CeilingSecond,
+        ["container.obstacles.origin.x=2^53 ticks"] = CeilingSecond,
+        ["container.obstacles.origin.y=2^53 ticks"] = CeilingSecond,
+        ["container.obstacles.origin.z=2^53 ticks"] = CeilingSecond,
+        ["container.obstacles.dimensions.length=2^53 ticks"] = CeilingSecond,
+        ["item.weight=2^53 as a number"] = NumberRule,
+        ["item.max_top_load=2^53 as a number"] = NumberRule,
+        ["container.tare_weight=2^53 as a number"] = NumberRule,
+        ["container.max_payload=2^53 as a number"] = NumberRule,
+        ["container.max_stack_density=2^53 as a number"] = NumberRule,
+        ["container.made_to_measure.tare_per_square_metre=2^53 as a number"] = NumberRule,
     };
 
     /// <summary>Pinned, so the skip set cannot grow without this line changing too.</summary>
-    private const int Skipped = 67;
+    private const int Skipped = 102;
 
     private sealed record Refusal(Exception? Error, string Stage);
 

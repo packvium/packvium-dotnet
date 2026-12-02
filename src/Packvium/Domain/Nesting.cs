@@ -36,9 +36,45 @@ public static class Nesting
     }
 
     /// <summary>
-    /// How much space one placement takes: its hull for a hull, its compressed height for a
-    /// loaded compressible item, otherwise its box.
+    /// The bottom of layer <paramref name="layer"/> in a column of identical envelopes
+    /// <paramref name="height"/> tall that each sink <paramref name="nesting"/> into the one beneath.
+    /// Only a directly adjacent pair may overlap: once twice the nesting passes the height, a third
+    /// copy sunk into the second would reach into the first, so the column nests in pairs -- the
+    /// second sinks into the first and the third rests on the pair. O(1).
     /// </summary>
+    public static long ColumnLayerZ(long layer, long height, long nesting) =>
+        2 * nesting <= height
+            ? layer * (height - nesting)
+            : layer / 2 * (2 * height - nesting) + layer % 2 * (height - nesting);
+
+    /// <summary>How many layers <see cref="ColumnLayerZ"/> fits under <paramref name="room"/>. O(1).</summary>
+    public static long ColumnLayers(long room, long height, long nesting)
+    {
+        if (room < height)
+        {
+            return 0;
+        }
+        if (2 * nesting <= height)
+        {
+            return (room - height) / (height - nesting) + 1;
+        }
+        var pair = 2 * height - nesting;
+        return 2 * (room / pair) + (room % pair >= height ? 1 : 0);
+    }
+
+    /// <summary>
+    /// The physical space a valid nesting pair shares. The pair sinks by its nesting height envelope
+    /// to envelope, so under a clearance the items themselves overlap by twice the clearance less,
+    /// over their own footprint rather than the envelope's; with no clearance it is the nesting height
+    /// times the base area. O(1).
+    /// </summary>
+    public static Int128 NestedOverlap(Placement lower, Placement upper)
+    {
+        var (a, b) = (lower.Box, upper.Box);
+        var height = Math.Min(a.Z2, b.Z2) - Math.Max(a.Origin.Z, b.Origin.Z);
+        return height > 0 ? a.OverlapAreaXy(b) * height : 0;
+    }
+
     /// <summary>
     /// The volume <see cref="OccupiedVolume"/> counts for this item before it is placed, in any
     /// orientation: a hull its authored solid, which a proper rotation keeps, and any other item
@@ -56,6 +92,10 @@ public static class Nesting
         return Hull.ShapeFor(vertices, Rotation.LWH).Volume;
     }
 
+    /// <summary>
+    /// How much space one placement takes: its hull for a hull, its compressed height for a
+    /// loaded compressible item, otherwise its box.
+    /// </summary>
     public static Int128 OccupiedVolume(Placement placement)
     {
         var item = placement.Instance.Item;
@@ -100,14 +140,14 @@ public static class Nesting
     /// </summary>
     public static Int128 UsedVolumeDelta(IReadOnlyList<Placement> placements, Placement placement)
     {
-        if (placement.Instance.Item.NestingHeight is not { } nesting)
+        if (placement.Instance.Item.NestingHeight is null)
         {
             return OccupiedVolume(placement);
         }
         Int128 overlap = 0;
         foreach (var existing in placements.Where(existing => IsValidNesting(existing, placement)))
         {
-            overlap += nesting.Ticks * placement.EnvelopeDimensions.BaseArea;
+            overlap += NestedOverlap(existing, placement);
         }
         return placement.Dimensions.Volume - overlap;
     }
@@ -137,10 +177,9 @@ public static class Nesting
             var ordered = group.OrderBy(p => p.EnvelopeBox.Origin.Z).ToList();
             for (var index = 0; index + 1 < ordered.Count; index++)
             {
-                var lower = ordered[index];
-                if (IsValidNesting(lower, ordered[index + 1]))
+                if (IsValidNesting(ordered[index], ordered[index + 1]))
                 {
-                    overlap += lower.Instance.Item.NestingHeight!.Value.Ticks * lower.EnvelopeDimensions.BaseArea;
+                    overlap += NestedOverlap(ordered[index], ordered[index + 1]);
                 }
             }
         }

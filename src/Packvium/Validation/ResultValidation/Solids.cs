@@ -38,17 +38,19 @@ internal static class Solids
     /// Space a placement takes: its compressed box, its hull, or its own reported box. Volume is a
     /// property of the physical hull and does not inherit the box collision falls back to.
     /// </summary>
-    public static BigInteger OccupiedVolume(JsonValue placement, Cuboid envelope, ItemSpec? spec, BigInteger load)
+    public static BigInteger OccupiedVolume(JsonValue placement, ItemSpec? spec, BigInteger load)
     {
+        var dimensions = Json.At(placement, "dimensions");
         if (spec is not null && spec.MaxCompressionPressureKpa is not JsonNull)
         {
-            return envelope.BaseArea * CompressedHeight(envelope, spec, load);
+            // The load presses on the item itself, not on the clearance around it.
+            var footprint = Stacking.Footprint(placement);
+            return footprint * CompressedHeight(Extents.Tick(dimensions, "height"), footprint, spec, load);
         }
         if (spec is not null && spec.IsConvexHull && spec.HullVertices is { } hull)
         {
             return Geometry.HullVolume(Geometry.RotateHull(hull, Geometry.Axes(Json.At(placement, "orientation"))));
         }
-        var dimensions = Json.At(placement, "dimensions");
         return Extents.Tick(dimensions, "length") * Extents.Tick(dimensions, "width") * Extents.Tick(dimensions, "height");
     }
 
@@ -56,7 +58,7 @@ internal static class Solids
     /// Occupied height under load, rounded up, never below one tick. A crushed item keeps its
     /// height: the crush check already reports it.
     /// </summary>
-    private static BigInteger CompressedHeight(Cuboid envelope, ItemSpec spec, BigInteger load)
+    private static BigInteger CompressedHeight(BigInteger height, BigInteger footprint, ItemSpec spec, BigInteger load)
     {
         var limit = Json.Int(spec.MaxCompressionPressureKpa, "max_compression_pressure_kpa");
         if (spec.CompressionRatioPpm is not { } ppm)
@@ -64,14 +66,14 @@ internal static class Solids
             // The reference asserts the pair: a pressure limit without a ratio is not a request it reads.
             throw MalformedResultException.ShapeBreak($"{PyFormat.Str(spec.Id)}: max_compression_pressure_kpa without compression_ratio");
         }
-        var pressure = Stacking.Pressure(load, envelope.BaseArea);
+        var pressure = Stacking.Pressure(load, footprint);
         if (pressure.CompareTo(limit) > 0 || limit.IsZero)
         {
-            return envelope.Height;
+            return height;
         }
         var divisor = limit * PartsPerMillion.Scale * pressure.Denominator;
         var retained = divisor - ppm * pressure.Numerator;
-        return BigInteger.Max(1, Exact.CeilDiv(envelope.Height * retained, divisor));
+        return BigInteger.Max(1, Exact.CeilDiv(height * retained, divisor));
     }
 
     /// <summary>Two instances of one nesting type, on one footprint, the upper sunk exactly the nesting height into the lower.</summary>

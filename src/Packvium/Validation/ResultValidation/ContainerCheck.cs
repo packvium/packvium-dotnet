@@ -71,6 +71,7 @@ internal static class ContainerCheck
         var graph = SupportGraph.Build(entries);
         Stacking.CheckSupportAndLoad(entries, graph, globalSupport, issues);
         var loads = Stacking.PropagateLoad(entries, graph);
+        Stacking.CheckStackTopLoad(entries, loads, issues);
         if (spec.MaxStackDensity is { } density)
         {
             Stacking.CheckStackDensity(packed, entries, loads, density, issues);
@@ -78,7 +79,7 @@ internal static class ContainerCheck
         Stacking.CheckCrush(packed, entries, loads, issues);
         Unloading.Check(packed, entries, graph, spec.Inner, spec.AccessDirections, issues);
         ContainerFigures.CheckLimits(packed, placements, spec, context.Items, payload, issues);
-        ContainerFigures.CheckVolumes(packed, placements, spec, context.Items, byId, loads, issues);
+        ContainerFigures.CheckVolumes(packed, placements, spec, context.Items, byId, loads, context.Clearance, issues);
         var totalWeight = MadeToMeasure.Payload(packed, context.Items);
         ContainerFigures.CheckCentreOfMass(packed, placements, spec, context.Items, totalWeight, issues);
         ContainerFigures.CheckAxles(packed, placements, spec, context.Items, totalWeight, issues);

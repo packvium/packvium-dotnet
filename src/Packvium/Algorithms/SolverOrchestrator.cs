@@ -271,6 +271,12 @@ public sealed class SolverOrchestrator(
         var completed = new Dictionary<string, Start>(StringComparer.Ordinal);
         var records = starts.Select(start => new StartRecord($"{start.Solver.Name}:{start.OrderName}", false, false, false))
             .ToList();
+        var weights = SliceWeights(starts);
+        var weightsLeft = new long[weights.Length + 1];
+        for (var position = weights.Length - 1; position >= 0; position--)
+        {
+            weightsLeft[position] = weightsLeft[position + 1] + weights[position];
+        }
         for (var position = 0; position < starts.Count; position++)
         {
             if (deadline.Expired)
@@ -288,7 +294,7 @@ public sealed class SolverOrchestrator(
                 start = refined;
             }
             var stats = new SearchStats();
-            var budget = StartBudget(deadline, effortBudget, stats, starts.Count - position);
+            var budget = StartBudget(deadline, effortBudget, stats, weightsLeft[position], weights[position]);
             var startConfig = StartConfig(start.OrderName, config);
             var outcome = AcrossContainers(start.Solver, start.Order, containers, startConfig, stats, budget, preloaded);
             var (wallReached, effortReached) = LimitsReached(outcome.Reached, budget.EffortStopped, budget.RemainingNs);
@@ -322,8 +328,23 @@ public sealed class SolverOrchestrator(
     /// let a start the clock cut lose quietly, making a budgeted answer depend on the machine's speed.
     /// </summary>
     private static Deadline StartBudget(Deadline deadline, EffortBudget? effortBudget, SearchStats stats,
-        int startsLeft) =>
-        effortBudget is null ? deadline.Slice(startsLeft) : deadline.WithEffort(effortBudget, stats);
+        long weightsLeft, long weight) =>
+        effortBudget is null ? deadline.Share(weight, weightsLeft) : deadline.WithEffort(effortBudget, stats);
+
+    /// <summary>
+    /// Each start's weight in the time slicing. The late-type neighbourhoods are greedy re-runs of one
+    /// order, so together they weigh one start: with T of them, each weighs 1 and every other start T.
+    /// Without neighbourhoods every start weighs 1, the even share it always had; otherwise twenty item
+    /// types would halve every other start's time, the first start's lattice included. O(starts).
+    /// </summary>
+    private static long[] SliceWeights(List<Start> starts)
+    {
+        static bool IsNeighbourhood(Start start) => start.OrderName.StartsWith("neighborhood:", StringComparison.Ordinal);
+        long neighbourhoods = starts.Count(IsNeighbourhood);
+        return neighbourhoods == 0
+            ? [.. starts.Select(_ => 1L)]
+            : [.. starts.Select(start => IsNeighbourhood(start) ? 1L : neighbourhoods)];
+    }
 
     /// <summary>
     /// Which limit cut a start, the wall clock or the effort budget: at most one, and only for a
@@ -871,7 +892,11 @@ public sealed class SolverOrchestrator(
         var incumbent = initial;
         var incumbentScore = ScorePlan(incumbent.Packed, incumbent.Remaining, config);
         long planNodes = 0;
-        while (beam.Count > 0 && planNodes < config.ContainerPlanNodeLimit)
+        // A beam wider than its node budget used to stop after trying the first container in static
+        // order, so the order chose it, not the objective: the budget is at least one trial per
+        // container type for every plan the beam keeps, formed in 128 bits.
+        var nodeLimit = Int128.Max(config.ContainerPlanNodeLimit, (Int128)config.ContainerPlanBeamWidth * containers.Length);
+        while (beam.Count > 0 && planNodes < nodeLimit)
         {
             var expansions = new List<Plan>();
             foreach (var plan in beam)
@@ -884,7 +909,7 @@ public sealed class SolverOrchestrator(
                 }
                 foreach (var container in ordered)
                 {
-                    if (planNodes >= config.ContainerPlanNodeLimit)
+                    if (planNodes >= nodeLimit)
                     {
                         break;
                     }

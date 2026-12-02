@@ -55,7 +55,7 @@ public sealed class GridSolver : ISingleContainerSolver
         var prototype = items[0].Item;
         var state = new ContainerState(container, sequence);
         var layout = BestLayout(container, prototype, config);
-        var total = (int)Math.Min(layout.Capacity, items.Count);
+        var total = (int)Int128.Min(layout.Capacity, items.Count);
         if (prototype.Group is not null && total < items.Count)
         {
             return new SingleContainerSolution(state, [.. items], DominantLattice: true);
@@ -149,7 +149,7 @@ public sealed class GridSolver : ISingleContainerSolver
     }
 
     private sealed record Layout(Rotation Rotation, Dimensions Physical, Dimensions Envelope, long Nx, long Ny,
-        long LayerStep, long Capacity);
+        long LayerStep, long NestingTicks, Int128 Capacity);
 
     private static Layout BestLayout(Container container, Item prototype, PackingConfig config)
     {
@@ -167,38 +167,40 @@ public sealed class GridSolver : ISingleContainerSolver
             var nx = inner.Length.Ticks / envelope.Length.Ticks;
             var ny = inner.Width.Ticks / envelope.Width.Ticks;
             var layerStep = envelope.Height.Ticks - nestingTicks;
-            var nz = inner.Height.Ticks < envelope.Height.Ticks
-                ? 0
-                : (inner.Height.Ticks - envelope.Height.Ticks) / layerStep + 1;
+            var nz = Nesting.ColumnLayers(inner.Height.Ticks, envelope.Height.Ticks, nestingTicks);
             if (singleLayer)
             {
                 nz = Math.Min(nz, 1);
             }
             if (prototype.MaxTopLoad is { } topLoad && prototype.Weight.Ticks > 0)
             {
-                nz = Math.Min(nz, topLoad.Ticks / prototype.Weight.Ticks + 1);
+                // The quotient can be the whole 64-bit range, so the extra layer is added only below nz.
+                var bearable = topLoad.Ticks / prototype.Weight.Ticks;
+                nz = bearable < nz ? bearable + 1 : nz;
             }
             if (prototype.MaxStackedItems is { } stacked)
             {
                 nz = Math.Min(nz, stacked + 1);
             }
-            var capacity = checked(nx * ny * nz);
+            // Exact: a tiny item in a vast container has more lattice slots than 64 bits hold; every
+            // envelope is at least one tick, so the slots never pass the container's volume.
+            var capacity = (Int128)nx * ny * nz;
             if (container.MaxItems is { } maxItems)
             {
-                capacity = Math.Min(capacity, maxItems);
+                capacity = Int128.Min(capacity, maxItems);
             }
             if (container.MaxPayload is { } payload && prototype.Weight.Ticks != 0)
             {
-                capacity = Math.Min(capacity, payload.Ticks / prototype.Weight.Ticks);
+                capacity = Int128.Min(capacity, payload.Ticks / prototype.Weight.Ticks);
             }
             foreach (var limit in container.TagLimits.Where(limit => prototype.Tags.Contains(limit.Key)))
             {
-                capacity = Math.Min(capacity, limit.Value);
+                capacity = Int128.Min(capacity, limit.Value);
             }
             var score = SortKey.Of(-capacity, envelope.Volume, rotation.Value());
             if (best is null || score < best.Value.Score)
             {
-                best = (score, new Layout(rotation, physical, envelope, nx, ny, layerStep, capacity));
+                best = (score, new Layout(rotation, physical, envelope, nx, ny, layerStep, nestingTicks, capacity));
             }
         }
         return best!.Value.Layout;
@@ -217,8 +219,9 @@ public sealed class GridSolver : ISingleContainerSolver
             }
             stats.SearchNodesExpanded++;
             stats.CandidatePointsConsidered++;
-            var (x, y, z) = (index % layout.Nx, index / layout.Nx % layout.Ny, index / (layout.Nx * layout.Ny));
-            var point = new Point(x * layout.Envelope.Length.Ticks, y * layout.Envelope.Width.Ticks, z * layout.LayerStep);
+            var (x, y, z) = (index % layout.Nx, index / layout.Nx % layout.Ny, (long)(index / ((Int128)layout.Nx * layout.Ny)));
+            var point = new Point(x * layout.Envelope.Length.Ticks, y * layout.Envelope.Width.Ticks,
+                Nesting.ColumnLayerZ(z, layout.Envelope.Height.Ticks, layout.NestingTicks));
             var position = new Point(point.X + clearance, point.Y + clearance, point.Z + clearance);
             // Fungible types reach the same footprint through their own rotation labels, so the
             // stored rotation is looked up per item rather than copied from the prototype.

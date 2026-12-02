@@ -196,7 +196,7 @@ public sealed class TopLoadConstraint : IPlacementConstraint
             return ConstraintResult.Allow();
         }
         var candidate = context.EnvelopeBox;
-        var unit = LoadUnit.Candidate(candidate, context.Item);
+        var unit = LoadUnit.Candidate(candidate, context.Item, context.Dimensions);
         var footprint = Math.Max(candidate.X2 - candidate.Origin.X, candidate.Y2 - candidate.Origin.Y);
         var (baseGraph, baseUnits) = BaseFor(context.Placements, footprint);
         var units = baseUnits.Add(unit);

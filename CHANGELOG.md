@@ -4,6 +4,55 @@ What changed in `Packvium` on NuGet, release by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0]
+
+Matches Packvium 1.9.0: all 473 packing requests with a recorded answer and all 12 requests
+that must be refused in the 1.9.0 conformance corpus, byte for byte in canonical form, all 76
+commerce cases, the execution plan of every one of those results, the six operator-lock cases,
+all 494 operational-artifact cases, all 304 malformed-request cases, all 102 plan-revision
+cases, the 3 cases that pin the unsupported-placements warning, the 12 that pin an unpacked
+reason, every case of the shared objective-bound scene, and every case of the full
+result-validation suite. Every runner-up in `alternatives` is valid and equal to the reference
+engine's, and every request of the unit-spelling cover gets the same answer in ticks. A release
+of fixes and parity with no schema change; callers must check the behaviour changes under
+*Changed*.
+
+### Changed
+
+- **One admission ceiling.** A length past 2^53 - 1 ticks is `invalid_request` /
+  `above_maximum`, `must be at most 9007199254740991 ticks`, and an item, container,
+  cut-to-measure size or obstacle box enclosing more than 10^30 cubic ticks is `above_maximum`,
+  `must enclose at most 10^30 cubic ticks`, at its pointer, on the JSON path and on objects.
+- **One ceiling for weight.** Every item's weight times its quantity, plus the heaviest
+  container tare, is at most 2^63 - 1 weight ticks, refused at `/items` past it; a weight
+  written as a JSON number past 2^53 - 1 must be written as a string.
+- **A side that reads as zero ticks is `invalid_value` / `must be positive`**, and an obstacle
+  box, or one of its `additional_boxes`, outside its container `lies outside inner_dimensions`
+  at that box's pointer. A wrong-type obstacle `origin` is refused; a null `origin` or coordinate
+  is zero and a null `additional_boxes` is empty. An obstacle `id` is read as text, whatever its
+  JSON type, as every engine reads it.
+- **A compressible item bears its load on its own footprint.** Under a clearance the crush
+  check and its occupied height take the item's own footprint and height, not its envelope's.
+- **Nesting under a clearance shares the items' own overlap, and a deep column nests in
+  pairs**: once twice the nesting height passes an item's height, the second copy sinks into the
+  first and the third rests on the pair. `used_volume_ticks3` no longer goes negative for a
+  narrow nesting item under a clearance.
+- **A plan beam compares every container type:** a width above 1 runs at least
+  `width x types` trials whatever the node limit.
+- **Requests whose areas or volumes pass a 64-bit integer are answered exactly**, as the
+  reference engine answers them, instead of overflowing in the grid and lattice layouts and the
+  stack-load checks.
+- **`ResultValidation.Validate` checks the centroid and the cumulative stack load.** Once a
+  support ratio applies, a raised item on at most half its base with its centroid outside its
+  contact hull is `centre_of_gravity_unsupported`. `max_top_load` is held against the whole
+  stack an item bears, shared among its bearers by contact area, so a deck on piers that every
+  engine returns is accepted and the overloaded bearer is named (`<id> bears <load> ticks
+  (limit <limit>)`); the rule that held a resting item's whole weight against every bearer is
+  gone. Crush, occupied volume and nesting volume follow the two changes above.
+- **Policy membership follows the reference engine.** A value tested against a text, an
+  object or a list answers as the reference engine's policy does, a test against anything else
+  is refused, and a catalog version with a negative `resolved_at` is refused.
+
 ## [1.8.0]
 
 Matches Packvium 1.8.0: all 457 packing requests with a recorded answer and all 12 requests

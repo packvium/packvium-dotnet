@@ -8,7 +8,7 @@ namespace Packvium.Validation.ResultChecks;
 
 /// <summary>
 /// Everything that follows from what rests on what: support ratio and ground contact, stackability,
-/// top load and stacked-item limits, cumulative load, crush and stack density.
+/// stacked-item limits, cumulative load, the top load each entry bears, crush and stack density.
 /// </summary>
 internal static class Stacking
 {
@@ -19,7 +19,7 @@ internal static class Stacking
 
     /// <summary>
     /// Per raised entry, its supporters' contact against the ppm support rule and its ground-contact
-    /// rule; per supporter, stackability, stacking groups and top load; per entry, the stacked-item
+    /// rule and the centroid over its contact hull; per supporter, stackability and stacking groups; per entry, the stacked-item
     /// limit over everything above it. O(e) plus O(n · d) for the d entries above each limited one.
     /// </summary>
     public static void CheckSupportAndLoad(ImmutableArray<Entry> entries, SupportGraph graph, Ratio globalSupport, List<ResultIssue> issues)
@@ -42,6 +42,12 @@ internal static class Stacking
                     var ratio = Ratio.Of(area, entry.Envelope.BaseArea);
                     issues.Add(Issues.Of("insufficient_support",
                         $"{entry.Label}: {PyFormat.Fixed6(ratio.ToDouble())} < {PyFormat.Fixed6(required.ToDouble())}"));
+                }
+                // Above half the base a centrally symmetric footprint keeps its centroid in the hull.
+                else if (area * 2 <= entry.Envelope.BaseArea
+                         && !SupportHull.HoldsCentroid(entry.Envelope, supporting.Select(support => entries[support.Lower].Envelope)))
+                {
+                    issues.Add(Issues.Of("centre_of_gravity_unsupported", $"{entry.Label}: centroid outside its support hull"));
                 }
             }
             foreach (var support in supporting)
@@ -76,10 +82,6 @@ internal static class Stacking
         else if (!lowerSpec.AcceptsStackingGroups.IsEmpty && !lowerSpec.AcceptsStackingGroups.Contains(spec.StackingGroup))
         {
             issues.Add(Issues.Of("stacking_group_incompatible", $"{entry.Label} rests on {lower.Label}"));
-        }
-        if (lowerSpec.MaxTopLoad is { } limit && spec.Weight > limit)
-        {
-            issues.Add(Issues.Of("top_load_exceeded", $"{entry.Label} ({spec.Weight} ticks) on {lower.Label} (limit {limit})"));
         }
     }
 
@@ -144,6 +146,29 @@ internal static class Stacking
     }
 
     /// <summary>
+    /// <c>max_top_load</c> against the whole stack an entry bears. An entry resting on several
+    /// bearers shares its weight among them by contact, so its whole weight is never set against
+    /// each bearer's limit. O(n).
+    /// </summary>
+    public static void CheckStackTopLoad(ImmutableArray<Entry> entries, ImmutableArray<BigInteger> loads, List<ResultIssue> issues)
+    {
+        for (var index = 0; index < entries.Length; index++)
+        {
+            if (entries[index].Spec?.MaxTopLoad is { } limit && loads[index] > limit)
+            {
+                issues.Add(Issues.Of("top_load_exceeded", $"{entries[index].Label} bears {loads[index]} ticks (limit {limit})"));
+            }
+        }
+    }
+
+    /// <summary>The placed item's own base, without the clearance its envelope adds.</summary>
+    public static BigInteger Footprint(JsonValue placement)
+    {
+        var dimensions = Json.At(placement, "dimensions");
+        return Extents.Tick(dimensions, "length") * Extents.Tick(dimensions, "width");
+    }
+
+    /// <summary>
     /// The pressure a footprint carries, in kPa, exactly:
     /// <c>load · g · (ticks per metre)² / (ticks per kg · g denominator · Pa per kPa · area)</c>.
     /// </summary>
@@ -159,7 +184,8 @@ internal static class Stacking
                 continue;
             }
             var limit = Json.Int(declared, "max_compression_pressure_kpa");
-            var pressure = Pressure(loads[index], entries[index].Envelope.BaseArea);
+            // The load presses on the item itself, not on the clearance around it.
+            var pressure = Pressure(loads[index], Footprint(entries[index].Placement));
             if (pressure.CompareTo(limit) > 0)
             {
                 issues.Add(Issues.Of("crush_violation",

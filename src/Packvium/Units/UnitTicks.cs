@@ -20,7 +20,7 @@ internal static class UnitTicks
         }
         if (ticks > long.MaxValue)
         {
-            throw new OverflowException($"{quantity} exceeds the 64-bit tick range");
+            throw new TickRangeException($"{quantity} exceeds the 64-bit tick range");
         }
         return (long)ticks;
     }
@@ -58,3 +58,9 @@ internal static class UnitTicks
         return null;
     }
 }
+
+/// <summary>
+/// A measure whose ticks pass the 64-bit range. Every such length or weight is past the admission
+/// ceiling, so the request rules refuse it as <c>above_maximum</c> rather than as a malformed measure.
+/// </summary>
+public sealed class TickRangeException(string message) : OverflowException(message);

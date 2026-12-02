@@ -44,14 +44,14 @@ internal static class ContainerFigures
     /// nesting overlap) and the void-fill reserve by the ppm rule. O(p² + p · v⁴) for hulls of v vertices.
     /// </summary>
     public static void CheckVolumes(JsonValue packed, ImmutableArray<JsonValue> placements, ContainerSpec spec, Ordered<ItemSpec> items,
-        Ordered<Entry> byId, ImmutableArray<BigInteger> loads, List<ResultIssue> issues)
+        Ordered<Entry> byId, ImmutableArray<BigInteger> loads, BigInteger clearance, List<ResultIssue> issues)
     {
         var used = BigInteger.Zero;
         foreach (var placement in placements)
         {
             var itemId = Json.At(placement, "item_id");
             var position = byId.Position(itemId)!.Value;
-            used += Solids.OccupiedVolume(placement, byId.ValueAt(position).Envelope, items.GetOrDefault(Json.At(placement, "item_type")), loads[position]);
+            used += Solids.OccupiedVolume(placement, items.GetOrDefault(Json.At(placement, "item_type")), loads[position]);
         }
         var entries = byId.Values.ToImmutableArray();
         for (var first = 0; first < entries.Length; first++)
@@ -60,8 +60,7 @@ internal static class ContainerFigures
             {
                 if (Solids.ValidNesting(entries[first], entries[second]))
                 {
-                    var left = entries[first];
-                    used -= left.Spec!.NestingHeight!.Value * left.Envelope.Length * left.Envelope.Width;
+                    used -= NestedOverlap(entries[first], clearance);
                 }
             }
         }
@@ -85,6 +84,16 @@ internal static class ContainerFigures
         {
             issues.Add(Issues.Of("void_fill_reserve_exceeded", $"{Extents.PackedId(packed)}: used {used} > usable {volume - reserved}"));
         }
+    }
+
+    /// <summary>
+    /// The volume one valid nesting pair shares: the envelopes sink by the nesting height, the
+    /// items themselves by twice the clearance less, over their own footprint.
+    /// </summary>
+    private static BigInteger NestedOverlap(Entry lower, BigInteger clearance)
+    {
+        var overlap = lower.Spec!.NestingHeight!.Value - 2 * clearance;
+        return overlap > 0 ? overlap * (lower.Envelope.Length - 2 * clearance) * (lower.Envelope.Width - 2 * clearance) : BigInteger.Zero;
     }
 
     /// <summary>The larger horizontal centre-of-mass offset from the container's centre, in ppm of its side. O(p).</summary>

@@ -113,21 +113,15 @@ public static class PythonValues
         _ => false,
     };
 
-    /// <summary><c>needle in haystack</c>; the operand types Python refuses raise its <c>TypeError</c>.</summary>
+    /// <summary>
+    /// <c>needle in haystack</c> as a policy reads it: only text can be in text or be an object's key,
+    /// anything else is simply not a member; a haystack that is no collection raises Python's <c>TypeError</c>.
+    /// </summary>
     public static bool Contains(JsonValue haystack, JsonValue needle) => haystack switch
     {
-        JsonString text => needle is JsonString part
-            ? text.Value.Contains(part.Value, StringComparison.Ordinal)
-            : throw new InvalidOperationException(
-                $"TypeError: 'in <string>' requires string as left operand, not {PythonCoercion.TypeName(needle)}"),
+        JsonString text => needle is JsonString part && text.Value.Contains(part.Value, StringComparison.Ordinal),
         JsonArray list => list.Items.Any(item => AreEqual(item, needle)),
-        JsonObject map => needle switch
-        {
-            JsonArray or JsonObject => throw new InvalidOperationException(
-                $"TypeError: unhashable type: '{PythonCoercion.TypeName(needle)}'"),
-            JsonString key => map.Contains(key.Value),
-            _ => false,
-        },
+        JsonObject map => needle is JsonString key && map.Contains(key.Value),
         _ => throw new InvalidOperationException(
             $"TypeError: argument of type '{PythonCoercion.TypeName(haystack)}' is not iterable"),
     };
