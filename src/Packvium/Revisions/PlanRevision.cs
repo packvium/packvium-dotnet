@@ -36,7 +36,9 @@ public static class PlanRevision
     };
 
     private static readonly string[] PlacementFields =
-        ["item_type", "container_type", "container_instance", "position", "orientation"];
+        ["item_type", "container_type", "container_instance", "position", "orientation", "placement_id"];
+
+    private static readonly string[] Sides = ["length", "width", "height"];
 
     /// <summary>The RFC 8785 canonical form, the bytes a digest and every engine are compared on.</summary>
     public static string CanonicalJson(JsonValue document)
@@ -82,11 +84,13 @@ public static class PlanRevision
             throw new PlanRevisionException("invalid_event", "a revision records at least one event");
         }
         var first = LastSequence(parentDocument) + 1;
-        ImmutableArray<JsonValue> recorded = [.. list.Items.Select((raw, offset) => (JsonValue)Event(raw, first + offset))];
-        var request = ApplyEvents(parentDocument.Require("request"), new JsonArray(recorded));
+        var hulls = HullTypes(parentDocument.Require("request"));
+        ImmutableArray<JsonValue> recorded = [.. list.Items.Select((raw, offset) => (JsonValue)Event(raw, first + offset, hulls))];
+        var number = JsonValues.WholeNumber(parentDocument.Require("revision"))!.Value + 1;
+        var request = StockCutBoxes(ApplyEvents(parentDocument.Require("request"), new JsonArray(recorded)),
+            approvedArtifact, number);
         var provenance = (JsonObject)((JsonObject)approvedArtifact).Require("provenance");
         var approved = Object(("artifact", new JsonString(Digest(approvedArtifact))), ("replay", provenance.Require("replay")));
-        var number = JsonValues.WholeNumber(parentDocument.Require("revision"))!.Value + 1;
         var document = Document(number, new JsonString(Digest(parentDocument)), approved, recorded, request);
         CanonicalJson(document);
         return document;
@@ -108,9 +112,10 @@ public static class PlanRevision
             throw new PlanRevisionException("invalid_event", "events are a JSON array");
         }
         var placements = new PlacementIndex();
+        var hulls = HullTypes(derived);
         foreach (var raw in list.Items)
         {
-            var @event = RequireShape(raw);
+            var @event = RequireShape(raw, hulls);
             if (JsonValues.WholeNumber(@event.Get("sequence")) is null)
             {
                 throw new PlanRevisionException("invalid_event",
@@ -125,6 +130,222 @@ public static class PlanRevision
         }
         return derived;
     }
+
+    /// <summary>
+    /// <paramref name="request"/> with every made-to-measure box that holds a fixed placement made a
+    /// stock container. The box was cut for the approved plan, so a replan cannot recut it: instance
+    /// n of made-to-measure type T -- the n-th container of type T in the artifact, in result order --
+    /// becomes container <c>T@&lt;revision&gt;#&lt;n&gt;</c>, a copy of T without <c>made_to_measure</c>,
+    /// quantity 1, at the cut inner and outer size, price and tare, each in ticks; it follows T in the
+    /// container list. Its fixed placements move to its instance 1, and T's own quantity, if stated,
+    /// loses the boxes taken (T is dropped at zero). New boxes are still cut to measure. Pure;
+    /// O(C + F + A) for containers, fixed placements and the artifact's containers.
+    /// </summary>
+    public static JsonObject StockCutBoxes(JsonObject request, JsonValue approvedArtifact, long revision)
+    {
+        if (request.Get("fixed_placements") is not JsonArray fixedList || request.Get("containers") is not JsonArray containerList)
+        {
+            return request;
+        }
+        var containers = containerList.Items.ToList();
+        var machines = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var entry in containers)
+        {
+            if (entry is JsonObject container && container.Get("id") is JsonString { Value: var id }
+                && container.GetPresent("made_to_measure") is not null)
+            {
+                machines[id] = container;
+            }
+        }
+        var stocked = machines.Keys.ToDictionary(id => id, _ => new List<JsonObject>(), StringComparer.Ordinal);
+        var named = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        Dictionary<string, List<JsonValue>>? cuts = null;
+        var fixedEntries = fixedList.Items.ToList();
+        for (var index = 0; index < fixedEntries.Count; index++)
+        {
+            if (fixedEntries[index] is not JsonObject entry || entry.Get("container_type") is not JsonString { Value: var machineId }
+                || !machines.TryGetValue(machineId, out var machine))
+            {
+                continue;
+            }
+            var instance = JsonValues.WholeNumber(entry.Get("container_instance") ?? new JsonInteger(1));
+            var stockId = $"{machineId}@{revision}#{(instance is { } number ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : "None")}";
+            if (!named.ContainsKey(stockId))
+            {
+                cuts ??= CutBoxes(approvedArtifact);
+                named[stockId] = StockBox(request, machine, stockId, CutInner(cuts, machineId, instance));
+                stocked[machineId].Add(named[stockId]);
+            }
+            // A stated id named the cut box's instance of the machine, which this request no longer has.
+            fixedEntries[index] = new JsonObject(entry.With("container_type", new JsonString(stockId))
+                .With("container_instance", new JsonInteger(1)).Members.Where(member => member.Key != "placement_id"));
+        }
+        if (named.Count == 0)
+        {
+            return request;
+        }
+        var existing = containers.OfType<JsonObject>().Select(container => container.Get("id"))
+            .OfType<JsonString>().Select(id => id.Value).ToHashSet(StringComparer.Ordinal);
+        if (named.Keys.Where(existing.Contains).Order(CodePointComparer.Instance).FirstOrDefault() is { } clash)
+        {
+            throw new PlanRevisionException("event_conflict", $"a container is already named {CanonicalText.Spelling(clash)}");
+        }
+        var rebuilt = new List<JsonValue>();
+        foreach (var entry in containers)
+        {
+            if (entry is not JsonObject container || container.Get("id") is not JsonString { Value: var id }
+                || !stocked.TryGetValue(id, out var boxes) || boxes.Count == 0)
+            {
+                rebuilt.Add(entry);
+                continue;
+            }
+            var quantity = container.GetPresent("quantity") is { } stated ? JsonValues.WholeNumber(stated) : null;
+            if (quantity is null || quantity > boxes.Count)
+            {
+                rebuilt.Add(quantity is { } count ? container.With("quantity", new JsonInteger(count - boxes.Count)) : container);
+            }
+            rebuilt.AddRange(boxes);
+        }
+        return request.With("fixed_placements", new JsonArray([.. fixedEntries]))
+            .With("containers", new JsonArray([.. rebuilt]));
+    }
+
+    /// <summary>Raw shapes indexed by container type in artifact order; unselected dimensions are never parsed. O(A).</summary>
+    private static Dictionary<string, List<JsonValue>> CutBoxes(JsonValue artifact)
+    {
+        var cuts = new Dictionary<string, List<JsonValue>>(StringComparer.Ordinal);
+        var orders = ((artifact as JsonObject)?.Get("work_order") as JsonObject)?.Get("containers") as JsonArray;
+        var shapes = ((artifact as JsonObject)?.Get("geometry") as JsonObject)?.Get("containers") as JsonArray;
+        if (orders is null || shapes is null)
+        {
+            return cuts;
+        }
+        foreach (var (order, shape) in orders.Items.Zip(shapes.Items))
+        {
+            if ((order as JsonObject)?.Get("container_type") is JsonString { Value: var machineId })
+            {
+                if (!cuts.TryGetValue(machineId, out var list))
+                {
+                    cuts[machineId] = list = [];
+                }
+                list.Add(shape);
+            }
+        }
+        return cuts;
+    }
+
+    /// <summary>The selected box's ticks, read only when it is stocked. Expected O(1).</summary>
+    private static long[] CutInner(Dictionary<string, List<JsonValue>> cuts, string machineId, long? instance)
+    {
+        var shapes = cuts.GetValueOrDefault(machineId) ?? [];
+        if (instance is { } number && number >= 1 && number <= shapes.Count)
+        {
+            return [.. Sides.Select(axis => ArtifactTicks(shapes[(int)number - 1], axis))];
+        }
+        throw new PlanRevisionException("invalid_artifact",
+            $"the approved plan holds no {machineId} instance {(instance is { } value ? value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "null")}");
+    }
+
+    private static long ArtifactTicks(JsonValue shape, string axis)
+    {
+        var value = ((shape as JsonObject)?.Get("inner_dimensions") as JsonObject)?.Get(axis);
+        if (value is JsonString { Value: var text } && text.Length > 0 && text.All(char.IsAsciiDigit)
+            && System.Numerics.BigInteger.Parse(text, System.Globalization.CultureInfo.InvariantCulture) is var ticks
+            && ticks <= CanonicalJsonWriter.MaxExactMagnitude)
+        {
+            return (long)ticks;
+        }
+        throw new PlanRevisionException("invalid_artifact", $"a cut box's {axis} is not a tick count");
+    }
+
+    /// <summary>The stock container a cut box becomes, priced as fabricating it prices it.</summary>
+    private static JsonObject StockBox(JsonObject request, JsonObject machine, string stockId, long[] inner)
+    {
+        var units = StockObject(request.Get("units"), "units", optional: true);
+        var unitValue = units.GetPresent("length") ?? new JsonString("mm");
+        if (unitValue is not JsonString { Value: var unit })
+        {
+            throw new PlanRevisionException("invalid_revision", "a made-to-measure container's units.length is not a string");
+        }
+        var spec = StockObject(machine.Get("made_to_measure"), "made_to_measure");
+        var allowance = StockObject(spec.Get("outer_allowance"), "outer_allowance", optional: true);
+        var outer = new System.Numerics.BigInteger[3];
+        for (var axis = 0; axis < 3; axis++)
+        {
+            outer[axis] = (System.Numerics.BigInteger)inner[axis] + (allowance.GetPresent(Sides[axis]) is { } side
+                ? ReadMeasure(() => Measures.Length(side, unit).Ticks, "outer_allowance")
+                : 0);
+        }
+        var area = MadeToMeasure.SurfaceArea(new Triple(inner[0], inner[1], inner[2]));
+        var price = StockInteger(spec.Get("cost_per_square_metre_minor"), "cost_per_square_metre_minor");
+        var tareRate = spec.GetPresent("tare_per_square_metre") is { } rate
+            ? ReadMeasure(() => Measures.Weight(rate).Ticks, "tare_per_square_metre")
+            : 0;
+        var declaredTare = machine.GetPresent("tare_weight") is { } tare
+            ? ReadMeasure(() => Measures.Weight(tare).Ticks, "tare_weight")
+            : 0;
+        var box = new JsonObject(machine.Members.Where(member => member.Key != "made_to_measure"))
+            .With("id", new JsonString(stockId))
+            .With("quantity", new JsonInteger(1))
+            .With("inner_dimensions", TickBox(inner.Select(side => (System.Numerics.BigInteger)side).ToArray()))
+            .With("outer_dimensions", TickBox(outer))
+            .With("cost_minor", new JsonInteger(StockInteger(machine.Get("cost_minor"), "cost_minor")
+                                                + MadeToMeasure.PerSquareMetre(price, area)))
+            .With("tare_weight", Object(
+                ("value", new JsonString((declaredTare + MadeToMeasure.PerSquareMetre(tareRate, area))
+                    .ToString(System.Globalization.CultureInfo.InvariantCulture))),
+                ("unit", new JsonString("ticks"))));
+        return box;
+    }
+
+    private static long ReadMeasure(Func<long> read, string name)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception error) when (error is ArgumentException or ArithmeticException or FormatException
+                                          or KeyNotFoundException or InvalidCastException)
+        {
+            throw new PlanRevisionException("invalid_revision", $"a made-to-measure container's {name} is not a measure");
+        }
+    }
+
+    private static JsonObject StockObject(JsonValue? value, string name, bool optional = false)
+    {
+        if (value is null or JsonNull && optional)
+        {
+            return new JsonObject([]);
+        }
+        return value as JsonObject
+               ?? throw new PlanRevisionException("invalid_revision", $"a made-to-measure container's {name} is not an object");
+    }
+
+    private static long StockInteger(JsonValue? value, string name) =>
+        JsonValues.WholeNumber(value is null or JsonNull ? new JsonInteger(0) : value)
+        ?? throw new PlanRevisionException("invalid_revision", $"a made-to-measure container's {name} is not an integer");
+
+    private static JsonObject TickBox(System.Numerics.BigInteger[] sides) => new(Sides.Select((axis, index) =>
+        new KeyValuePair<string, JsonValue>(axis, Object(
+            ("value", new JsonString(sides[index].ToString(System.Globalization.CultureInfo.InvariantCulture))),
+            ("unit", new JsonString("ticks"))))));
+
+    /// <summary>Whether a fixed placement names a made-to-measure container type.</summary>
+    private static bool HoldsCutBoxes(JsonObject request)
+    {
+        if (request.Get("containers") is not JsonArray containers || request.Get("fixed_placements") is not JsonArray fixedList)
+        {
+            return false;
+        }
+        var machines = containers.Items.OfType<JsonObject>().Where(entry => entry.GetPresent("made_to_measure") is not null)
+            .Select(entry => entry.Get("id")).ToList();
+        return fixedList.Items.OfType<JsonObject>().Any(entry => entry.Get("container_type") is { } type
+            && machines.Any(id => id is not null && Same(id, type)));
+    }
+
+    /// <summary>The request's hull item types, which alone may be placed in a signed orientation.</summary>
+    private static IReadOnlySet<string> HullTypes(JsonValue request) =>
+        FixedPlacementShapes.HullItemTypes((request as JsonObject)?.Get("items"));
 
     /// <summary>
     /// Every way the chain fails to be what its root and events derive, without stopping at the
@@ -168,11 +389,11 @@ public static class PlanRevision
                     $"parent {Plain(recordedParent)}, expected {Plain(expectedParent)}"));
             }
             lastSequence = CheckSequences(revision, position, lastSequence, issues);
+            var artifact = artifactList is null || position >= artifactList.Items.Length ? null : artifactList.Items[position];
             if (parent is not null)
             {
-                CheckRequest(revision, (JsonObject)parent, position, issues);
+                CheckRequest(revision, (JsonObject)parent, artifact is JsonNull ? null : artifact, position, issues);
             }
-            var artifact = artifactList is null || position >= artifactList.Items.Length ? null : artifactList.Items[position];
             if (artifact is not (null or JsonNull) && parent is not null)
             {
                 CheckArtifact(revision, (JsonObject)parent, artifact, position, issues);
@@ -249,9 +470,9 @@ public static class PlanRevision
         return 0;
     }
 
-    private static JsonObject Event(JsonValue raw, long sequence)
+    private static JsonObject Event(JsonValue raw, long sequence, IReadOnlySet<string> hulls)
     {
-        var @event = RequireShape(raw);
+        var @event = RequireShape(raw, hulls);
         if (JsonValues.WholeNumber(@event.Get("sequence")) != sequence)
         {
             throw new PlanRevisionException("invalid_event",
@@ -260,7 +481,7 @@ public static class PlanRevision
         return @event;
     }
 
-    private static JsonObject RequireShape(JsonValue raw)
+    private static JsonObject RequireShape(JsonValue raw, IReadOnlySet<string> hulls)
     {
         if (raw is not JsonObject @event)
         {
@@ -291,7 +512,7 @@ public static class PlanRevision
                 ValidateContainerSubstituted(@event);
                 break;
             default:
-                ValidatePlacement(@event);
+                ValidatePlacement(@event, hulls);
                 break;
         }
         return @event;
@@ -316,7 +537,7 @@ public static class PlanRevision
         RequireName(replacement.Get("id"), "replacement.id");
     }
 
-    private static void ValidatePlacement(JsonObject @event)
+    private static void ValidatePlacement(JsonObject @event, IReadOnlySet<string> hulls)
     {
         if (@event.Require("placement") is not JsonObject placement)
         {
@@ -330,17 +551,21 @@ public static class PlanRevision
         }
         RequireName(placement.Get("item_type"), "placement.item_type");
         RequireName(placement.Get("container_type"), "placement.container_type");
-        if (placement.Get("orientation") is not JsonString { Value: var orientation }
-            || !FixedPlacementShapes.Orientations.Contains(orientation))
-        {
-            throw new PlanRevisionException("invalid_event", $"placement.orientation {Rotations.VocabularyRule}");
-        }
+        RequestFieldRules.RefuseOrientation((placement.Get("orientation") as JsonString)?.Value,
+            hulls.Contains(((JsonString)placement.Require("item_type")).Value), string.Empty,
+            (_, _, detail) => new PlanRevisionException("invalid_event", detail), "placement.orientation");
         if (JsonValues.WholeNumber(placement.Get("container_instance") ?? new JsonInteger(1)) is not >= 1)
         {
             throw new PlanRevisionException("invalid_event", "placement.container_instance counts from 1");
         }
         FixedPlacementShapes.RequirePointShape(placement.Get("position") ?? new JsonObject([]), "placement.position",
             string.Empty, (message, _) => new PlanRevisionException("invalid_event", message));
+        // Only its type is the event's to judge: whether it names this placement needs the
+        // request's unit, and is the engine's admission rule when the revision is solved.
+        if (placement.Get("placement_id") is not (null or JsonNull or JsonString))
+        {
+            throw new PlanRevisionException("invalid_event", "placement.placement_id is a string");
+        }
     }
 
     private static void RequireName(JsonValue? value, string field)
@@ -422,7 +647,7 @@ public static class PlanRevision
                 fixedEntries = FixedEntries(request);
                 try
                 {
-                    keys = [.. fixedEntries.Select(entry => CanonicalJson(WithDefaultInstance(entry)))];
+                    keys = [.. fixedEntries.Select(entry => CanonicalJson(Identity(entry)))];
                 }
                 catch (PlanRevisionException)
                 {
@@ -430,7 +655,7 @@ public static class PlanRevision
                 }
             }
             var raw = (JsonObject)@event.Require("placement");
-            var placement = WithDefaultInstance(raw);
+            var placement = Identity(raw);
             if (indexable)
             {
                 string? key = null;
@@ -453,7 +678,7 @@ public static class PlanRevision
             }
             // An uncanonicalizable value may occur in a direct ApplyEvents call: keep the
             // reference's first-match order rather than making the index an earlier error.
-            if (!fixedEntries.Any(entry => Same(WithDefaultInstance(entry), placement)))
+            if (!fixedEntries.Any(entry => Same(Identity(entry), placement)))
             {
                 fixedEntries.Add(raw);
             }
@@ -462,9 +687,18 @@ public static class PlanRevision
 
         private JsonObject Written(JsonObject request) => request.With("fixed_placements", List(fixedEntries!));
 
-        /// <summary><c>{"container_instance": 1, **entry}</c>: the entry's own instance wins, null included.</summary>
-        private static JsonObject WithDefaultInstance(JsonObject entry) =>
-            entry.Contains("container_instance") ? entry : entry.With("container_instance", new JsonInteger(1));
+        /// <summary>
+        /// What makes two fixed entries one box: everything but <c>placement_id</c>, which only restates
+        /// the container and position, with the default instance spelled out (the entry's own wins,
+        /// null included).
+        /// </summary>
+        private static JsonObject Identity(JsonObject entry)
+        {
+            var bare = entry.Contains("placement_id")
+                ? new JsonObject(entry.Members.Where(member => member.Key != "placement_id"))
+                : entry;
+            return bare.Contains("container_instance") ? bare : bare.With("container_instance", new JsonInteger(1));
+        }
     }
 
     private static List<JsonObject> Entries(JsonObject request, string key)
@@ -518,12 +752,24 @@ public static class PlanRevision
         return last;
     }
 
-    private static void CheckRequest(JsonObject revision, JsonObject parent, int position, List<RevisionIssue> issues)
+    private static void CheckRequest(JsonObject revision, JsonObject parent, JsonValue? artifact, int position,
+        List<RevisionIssue> issues)
     {
         JsonObject derived;
         try
         {
             derived = ApplyEvents(parent.Require("request"), revision.Require("events"));
+            if (HoldsCutBoxes(derived))
+            {
+                // The cut sizes live only in the approved artifact.
+                if (artifact is null)
+                {
+                    issues.Add(new RevisionIssue("artifact_required", position,
+                        "fixed items in a made-to-measure box are checked against the approved artifact"));
+                    return;
+                }
+                derived = StockCutBoxes(derived, artifact, JsonValues.WholeNumber(revision.Require("revision"))!.Value);
+            }
         }
         catch (PlanRevisionException error)
         {

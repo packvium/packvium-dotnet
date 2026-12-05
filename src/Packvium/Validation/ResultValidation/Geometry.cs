@@ -12,20 +12,55 @@ namespace Packvium.Validation.ResultChecks;
 /// </summary>
 internal static class Geometry
 {
-    /// <summary>The six orientation codes in the reference's order.</summary>
+    /// <summary>The six legacy orientation codes: every box a cuboid can make, and an item's default list.</summary>
     public static readonly ImmutableArray<string> Orientations = ["LWH", "LHW", "WLH", "WHL", "HLW", "HWL"];
 
-    /// <summary><c>ROTATIONS[orientation]</c>: the axis permutation it applies to (length, width, height).</summary>
-    public static ImmutableArray<int> Axes(string orientation) => orientation switch
+    /// <summary>
+    /// Each of the 24 proper rotations in canonical table order: the declared side each container
+    /// axis takes its extent from, and the sign it carries. Written out rather than derived, so the
+    /// table is a second statement of the contract and not a copy of the engine's. The legacy codes
+    /// negate x exactly when their permutation is odd.
+    /// </summary>
+    private static readonly ImmutableArray<(string Code, int[] Axes, int[] Signs)> Table =
+    [
+        ("LWH", [0, 1, 2], [1, 1, 1]), ("LHW", [0, 2, 1], [-1, 1, 1]),
+        ("WLH", [1, 0, 2], [-1, 1, 1]), ("WHL", [1, 2, 0], [1, 1, 1]),
+        ("HLW", [2, 0, 1], [1, 1, 1]), ("HWL", [2, 1, 0], [-1, 1, 1]),
+        ("+L-W-H", [0, 1, 2], [1, -1, -1]), ("-L+W-H", [0, 1, 2], [-1, 1, -1]),
+        ("-L-W+H", [0, 1, 2], [-1, -1, 1]),
+        ("+L-H+W", [0, 2, 1], [1, -1, 1]), ("+L+H-W", [0, 2, 1], [1, 1, -1]),
+        ("-L-H-W", [0, 2, 1], [-1, -1, -1]),
+        ("+W-L+H", [1, 0, 2], [1, -1, 1]), ("+W+L-H", [1, 0, 2], [1, 1, -1]),
+        ("-W-L-H", [1, 0, 2], [-1, -1, -1]),
+        ("+W-H-L", [1, 2, 0], [1, -1, -1]), ("-W+H-L", [1, 2, 0], [-1, 1, -1]),
+        ("-W-H+L", [1, 2, 0], [-1, -1, 1]),
+        ("+H-L-W", [2, 0, 1], [1, -1, -1]), ("-H+L-W", [2, 0, 1], [-1, 1, -1]),
+        ("-H-L+W", [2, 0, 1], [-1, -1, 1]),
+        ("+H-W+L", [2, 1, 0], [1, -1, 1]), ("+H+W-L", [2, 1, 0], [1, 1, -1]),
+        ("-H-W-L", [2, 1, 0], [-1, -1, -1]),
+    ];
+
+    /// <summary>The codes that keep the item's own height vertical and pointing up: z takes <c>+H</c>.</summary>
+    public static readonly ImmutableArray<string> Upright =
+        [.. Table.Where(entry => entry.Axes[2] == 2 && entry.Signs[2] == 1).Select(entry => entry.Code)];
+
+    /// <summary><c>ROTATIONS[orientation]</c>: the declared side each container axis takes its extent from.</summary>
+    public static ImmutableArray<int> Axes(string orientation) => [.. Entry(orientation).Axes];
+
+    /// <summary><c>ROTATION_SIGNS[orientation]</c>: the sign each container axis carries; a box ignores it.</summary>
+    public static ImmutableArray<int> Signs(string orientation) => [.. Entry(orientation).Signs];
+
+    private static (string Code, int[] Axes, int[] Signs) Entry(string orientation)
     {
-        "LWH" => [0, 1, 2],
-        "LHW" => [0, 2, 1],
-        "WLH" => [1, 0, 2],
-        "WHL" => [1, 2, 0],
-        "HLW" => [2, 0, 1],
-        "HWL" => [2, 1, 0],
-        _ => throw MalformedResultException.ShapeBreak($"unknown orientation \"{orientation}\""),
-    };
+        foreach (var entry in Table)
+        {
+            if (entry.Code == orientation)
+            {
+                return entry;
+            }
+        }
+        throw MalformedResultException.ShapeBreak($"unknown orientation \"{orientation}\"");
+    }
 
     /// <summary><c>ROTATIONS[value]</c> for any JSON value.</summary>
     public static ImmutableArray<int> Axes(JsonValue orientation)
@@ -38,7 +73,7 @@ internal static class Geometry
     public static bool IsRotation(JsonValue orientation)
     {
         Json.HashKey(orientation);
-        return orientation is JsonString text && Orientations.Contains(text.Value);
+        return orientation is JsonString text && Table.Any(entry => entry.Code == text.Value);
     }
 
     public static ImmutableArray<BigInteger> Permute(ImmutableArray<BigInteger> sides, ImmutableArray<int> axes) =>
@@ -58,18 +93,18 @@ internal static class Geometry
     }
 
     /// <summary>
-    /// Reorient a hull the way the rotation reorients its box, flipping one axis on an odd
-    /// permutation so it stays a proper rotation, then translated so its bounds start at 0. O(v).
+    /// Reorient a hull by one of the 24 proper rotations, <c>v'[i] = s[i] * v[src[i]]</c>, never
+    /// mirroring it, then translated so its bounds start at 0. O(v).
     /// </summary>
-    public static ImmutableArray<TickVector> RotateHull(ImmutableArray<TickVector> vertices, ImmutableArray<int> axes)
+    public static ImmutableArray<TickVector> RotateHull(ImmutableArray<TickVector> vertices, string orientation)
     {
         if (vertices.IsEmpty)
         {
             throw MalformedResultException.ShapeBreak("a hull without vertices");
         }
-        var inversions = (axes[0] > axes[1] ? 1 : 0) + (axes[0] > axes[2] ? 1 : 0) + (axes[1] > axes[2] ? 1 : 0);
-        var turned = vertices.Select(vertex => new TickVector(
-            inversions % 2 == 1 ? -vertex[axes[0]] : vertex[axes[0]], vertex[axes[1]], vertex[axes[2]])).ToImmutableArray();
+        var (axes, signs) = (Axes(orientation), Signs(orientation));
+        var turned = vertices.Select(vertex => new TickVector(signs[0] * vertex[axes[0]], signs[1] * vertex[axes[1]],
+            signs[2] * vertex[axes[2]])).ToImmutableArray();
         var low = new TickVector(turned.Min(vertex => vertex.X), turned.Min(vertex => vertex.Y), turned.Min(vertex => vertex.Z));
         return [.. turned.Select(vertex => vertex - low)];
     }

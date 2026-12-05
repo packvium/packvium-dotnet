@@ -32,10 +32,39 @@ public sealed class Container
         (Axle Front, Axle Rear)? axles = null,
         IEnumerable<string>? accessDirections = null,
         string? deformableBoundary = null,
-        MadeToMeasure? madeToMeasure = null)
+        MadeToMeasure? madeToMeasure = null,
+        OverhangLimit? palletOverhangLimit = null,
+        Length? sideGussetDepth = null)
         : this(id, innerDimensions, outerDimensions, tareWeight, maxPayload, costMinor, rateTable, quantity, obstacles,
             tags, maxItems, voidFillReserveRatio, tagLimits, metadata, maxStackDensity, axles, accessDirections, [],
-            deformableBoundary, madeToMeasure)
+            deformableBoundary, madeToMeasure, palletOverhangLimit, null, sideGussetDepth)
+    {
+    }
+
+    /// <summary>The 1.9 signature: no pallet overhang limit and no side gussets.</summary>
+    public Container(
+        string id,
+        Dimensions innerDimensions,
+        Dimensions? outerDimensions,
+        Weight tareWeight,
+        Weight? maxPayload,
+        long costMinor,
+        RateTable? rateTable,
+        int? quantity,
+        IEnumerable<Obstacle>? obstacles,
+        IEnumerable<string>? tags,
+        long? maxItems,
+        double voidFillReserveRatio,
+        IEnumerable<KeyValuePair<string, long>>? tagLimits,
+        IReadOnlyDictionary<string, object?>? metadata,
+        Weight? maxStackDensity,
+        (Axle Front, Axle Rear)? axles,
+        IEnumerable<string>? accessDirections,
+        string? deformableBoundary,
+        MadeToMeasure? madeToMeasure)
+        : this(id, innerDimensions, outerDimensions, tareWeight, maxPayload, costMinor, rateTable, quantity, obstacles,
+            tags, maxItems, voidFillReserveRatio, tagLimits, metadata, maxStackDensity, axles, accessDirections, [],
+            deformableBoundary, madeToMeasure, null, null, null)
     {
     }
 
@@ -59,7 +88,10 @@ public sealed class Container
         IEnumerable<string>? accessDirections,
         ImmutableArray<Placement> preloaded,
         string? deformableBoundary,
-        MadeToMeasure? madeToMeasure)
+        MadeToMeasure? madeToMeasure,
+        OverhangLimit? palletOverhangLimit,
+        Deck? deck,
+        Length? sideGussetDepth)
     {
         Id = id;
         InnerDimensions = innerDimensions;
@@ -78,6 +110,9 @@ public sealed class Container
         Axles = axles;
         DeformableBoundary = deformableBoundary;
         MadeToMeasure = madeToMeasure;
+        PalletOverhangLimit = palletOverhangLimit;
+        Deck = deck;
+        SideGussetDepth = sideGussetDepth;
         var doors = (accessDirections ?? []).ToList();
         Validate(doors);
         // Canonical order rather than as given: two callers naming the same doors in a
@@ -151,7 +186,49 @@ public sealed class Container
     /// </summary>
     public MadeToMeasure? MadeToMeasure { get; }
 
+    /// <summary>How far a load may pass this pallet deck's edges; null forbids nothing and is no pallet.</summary>
+    public OverhangLimit? PalletOverhangLimit { get; }
+
+    /// <summary>
+    /// The deck inside a solving frame. Set only by <see cref="SolvingFrame"/>, which widens the inner
+    /// dimensions to the frame and drops the limit, so a frame is never widened twice.
+    /// </summary>
+    public Deck? Deck { get; }
+
+    /// <summary>A <c>"gusseted_bag"</c>'s side gusset depth G: its width girth is W + G.</summary>
+    public Length? SideGussetDepth { get; }
+
+    /// <summary>The gusset depth in ticks; 0 for a flat bag and every rigid container.</summary>
+    public long SideGussetTicks => SideGussetDepth?.Ticks ?? 0;
+
     public bool IsFlatBag => DeformableBoundary is not null;
+
+    /// <summary>The inner size the caller declared: a solving frame's deck, else <see cref="InnerDimensions"/>.</summary>
+    public Dimensions DeclaredInner => Deck is { } deck
+        ? Dimensions.OfTicks(deck.Length, deck.Width, InnerDimensions.Height.Ticks)
+        : InnerDimensions;
+
+    /// <summary>
+    /// The container every solver packs: itself without a limit, else the widened frame carrying its
+    /// deck. The frame states no limit, so a second call returns it unchanged. O(1).
+    /// </summary>
+    public Container SolvingFrame()
+    {
+        if (PalletOverhangLimit is not { } limit)
+        {
+            return this;
+        }
+        var (overhangX, overhangY) = (limit.Length.Ticks, limit.Width.Ticks);
+        var frame = Dimensions.OfTicks(InnerDimensions.Length.Ticks + 2 * overhangX,
+            InnerDimensions.Width.Ticks + 2 * overhangY, InnerDimensions.Height.Ticks);
+        return WithDeck(frame, new Deck(overhangX, overhangY, InnerDimensions.Length.Ticks, InnerDimensions.Width.Ticks));
+    }
+
+    /// <summary>This container at <paramref name="inner"/> with <paramref name="deck"/> and no overhang limit.</summary>
+    internal Container WithDeck(Dimensions inner, Deck? deck) =>
+        new(Id, inner, OuterDimensions, TareWeight, MaxPayload, CostMinor, RateTable, Quantity, Obstacles, Tags,
+            MaxItems, VoidFillReserveRatio, TagLimits, Metadata, MaxStackDensity, Axles, AccessDirections, Preloaded,
+            DeformableBoundary, MadeToMeasure, null, deck, SideGussetDepth);
 
     /// <summary>This container holding <paramref name="placements"/> before search, or the plain container for none.</summary>
     public Container WithPreloaded(ImmutableArray<Placement> placements) =>
@@ -184,7 +261,7 @@ public sealed class Container
         ImmutableArray<Placement> preloaded) =>
         new(Id, inner, outer, tareWeight, MaxPayload, costMinor, RateTable, Quantity, Obstacles, Tags,
             MaxItems, VoidFillReserveRatio, TagLimits, Metadata, MaxStackDensity, Axles, AccessDirections, preloaded,
-            DeformableBoundary, MadeToMeasure);
+            DeformableBoundary, MadeToMeasure, PalletOverhangLimit, Deck, SideGussetDepth);
 
     private void Validate(List<string> doors)
     {
@@ -195,6 +272,14 @@ public sealed class Container
         if (DeformableBoundary is not null)
         {
             RequireBagFields(doors);
+        }
+        else if (SideGussetDepth is not null)
+        {
+            throw new ObjectRefusal("not_allowed", "side_gusset_depth requires deformable_boundary gusseted_bag");
+        }
+        if (PalletOverhangLimit is not null)
+        {
+            RequirePalletFields(doors);
         }
         MadeToMeasure?.Admits(Triple.Of(InnerDimensions));
         MadeToMeasure?.RequireSixtyFourBitBox(Triple.Of(InnerDimensions), CostMinor, TareWeight.Ticks);
@@ -220,7 +305,7 @@ public sealed class Container
         {
             throw new InvalidDirectionException(unknown);
         }
-        if (OuterDimensions is not null && !InnerDimensions.FitsInside(OuterDimensions))
+        if (OuterDimensions is not null && !DeclaredInner.FitsInside(OuterDimensions))
         {
             throw new ObjectRefusal("invalid_value", "outer dimensions cannot be smaller than inner dimensions");
         }
@@ -241,15 +326,60 @@ public sealed class Container
         {
             throw new ObjectRefusal("not_allowed", $"unknown deformable_boundary kind {Units.PythonText.Repr(DeformableBoundary!)}");
         }
+        RequireGussetRule();
         (string Name, bool Present)[] refused =
         [
             ("obstacles", Obstacles.Length > 0), ("axles", Axles is not null), ("access_directions", doors.Count > 0),
             ("max_stack_density", MaxStackDensity is not null), ("outer_dimensions", OuterDimensions is not null),
             ("void_fill_reserve_ratio", VoidFillReserveRatio > 0),
+            ("pallet_overhang_limit", PalletOverhangLimit is not null),
         ];
         if (refused.FirstOrDefault(field => field.Present) is { Name: { } name })
         {
             throw new ObjectRefusal("not_allowed", $"{name} cannot be combined with deformable_boundary");
+        }
+    }
+
+    /// <summary>
+    /// A gusseted bag's side gusset is required, positive and no deeper than the bag is wide: a deeper
+    /// fold would have no flat sheet left to fold from. A flat bag takes none. O(1).
+    /// </summary>
+    private void RequireGussetRule()
+    {
+        var gusseted = DeformableBoundary == FlatBag.GussetedBag;
+        if (SideGussetDepth is not { } depth)
+        {
+            if (gusseted)
+            {
+                throw new ObjectRefusal("missing_field", "a gusseted_bag requires side_gusset_depth");
+            }
+            return;
+        }
+        if (!gusseted)
+        {
+            throw new ObjectRefusal("not_allowed", "side_gusset_depth requires deformable_boundary gusseted_bag");
+        }
+        if (depth.Ticks <= 0)
+        {
+            throw new ObjectRefusal("invalid_value", "side_gusset_depth must be positive");
+        }
+        if (depth.Ticks > InnerDimensions.Width.Ticks)
+        {
+            throw new ObjectRefusal("invalid_value", "side_gusset_depth exceeds inner_dimensions width");
+        }
+    }
+
+    /// <summary>The fields a pallet with an overhang limit refuses: each reads the declared frame or a wall the widened frame moves.</summary>
+    private void RequirePalletFields(List<string> doors)
+    {
+        (string Name, bool Present)[] refused =
+        [
+            ("obstacles", Obstacles.Length > 0), ("axles", Axles is not null), ("access_directions", doors.Count > 0),
+            ("void_fill_reserve_ratio", VoidFillReserveRatio > 0), ("made_to_measure", MadeToMeasure is not null),
+        ];
+        if (refused.FirstOrDefault(field => field.Present) is { Name: { } name })
+        {
+            throw new ObjectRefusal("not_allowed", $"{name} cannot be combined with pallet_overhang_limit");
         }
     }
 

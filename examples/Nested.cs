@@ -63,5 +63,20 @@ public static class Nested
             Console.WriteLine();
         }
         Console.WriteLine($"{result.Levels[0].Containers.Length} carton(s) travelling on {result.Levels[^1].Containers.Length} pallet(s)");
+
+        // The run above is greedy: level one keeps its own best carton set and level two packs
+        // whatever it was handed. A level beam width K carries the K best carton sets up instead,
+        // and the pallet's score -- the outermost level's -- picks the winner. A width of 1 is
+        // the greedy chain, answer for answer. Under a width of 3 the carton level is dearer on
+        // its own and wins anyway, because the pallet built from those cartons wastes less space.
+        Console.WriteLine();
+        foreach (var width in (int[])[1, 3])
+        {
+            var chain = NestedPacker.Pack(items, levels, width);
+            var (cartonLevel, palletLevel) = (chain.Levels[0], chain.Levels[1]);
+            var cartonsUsed = string.Join(", ", cartonLevel.Containers.Select(packed => packed.Container.Id));
+            Console.WriteLine($"level_beam_width={width}: cartons {cartonsUsed} "
+                              + $"(cost {cartonLevel.Score[2]}), pallet unused volume {palletLevel.Score[3]} ppm");
+        }
     }
 }

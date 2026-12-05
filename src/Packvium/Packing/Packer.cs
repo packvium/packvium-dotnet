@@ -44,15 +44,26 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
     /// hold on its own is refused with <see cref="FixedPlacementException"/> before any search.
     /// </summary>
     public PackingResult Pack(IEnumerable<Item> items, IEnumerable<Container> containers,
-        IEnumerable<FixedPlacement> fixedPlacements)
+        IEnumerable<FixedPlacement> fixedPlacements) => Pack(items, containers, fixedPlacements, null);
+
+    /// <summary>
+    /// Packs as <see cref="Pack(IEnumerable{Item}, IEnumerable{Container}, IEnumerable{FixedPlacement})"/>
+    /// for a request that declares <paramref name="currency"/>, an ISO 4217 code echoed on the result
+    /// and every alternative and never priced, converted or ranked by.
+    /// </summary>
+    public PackingResult Pack(IEnumerable<Item> items, IEnumerable<Container> containers,
+        IEnumerable<FixedPlacement> fixedPlacements, string? currency)
     {
         ImmutableArray<Item> requestItems = [.. items];
         ImmutableArray<Container> requestContainers = [.. containers];
         ImmutableArray<FixedPlacement> requestFixed = [.. fixedPlacements];
         // The JSON path's rules, with its reason and field: a request built from objects is
         // refused exactly where the same request as JSON would be.
-        RequestObjects.Check(requestItems, requestContainers, config, requestFixed);
-        var request = new PackingRequest(requestItems, requestContainers, requestFixed);
+        RequestObjects.Check(requestItems, requestContainers, config, requestFixed, currency);
+        // A pallet with an overhang limit is packed as its widened frame from here on, so no
+        // solver, bound or validator needs to know the limit exists.
+        var request = new PackingRequest(requestItems, [.. requestContainers.Select(container => container.SolvingFrame())],
+            requestFixed, currency);
         RefuseUnpriceableObjective(request, config);
         var fixedLoad = FixedPlacementAdmission.Admit(request, config.MinimumSupportRatio, config.Clearance,
             config.MaxContainers);
@@ -70,7 +81,7 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
         {
             return new PackingResult(PackingStatus.Infeasible, [], [],
                 new AlgorithmReport(config.Profile.Value(), "none", deadline.ElapsedMs, config.Seed), [0],
-                objective: config.Objective);
+                objective: config.Objective, currency: currency);
         }
         ranked = [.. ranked.OrderBy(result => SortKey.Of(result.Status == PackingStatus.InvalidResult,
             SortKey.Of([.. result.Score.Select(key => (object)key)]), result.Algorithm.Solver))];
@@ -82,7 +93,7 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
             .Where(runner => ObjectiveScorers.UnpriceableContainer(runner.Containers, config) is null)
             .Take((int)Math.Max(0, Math.Min(config.TopK - 1, int.MaxValue)));
         return new PackingResult(best.Status, best.Containers, best.Unpacked, best.Algorithm, best.Score, best.Warnings,
-            alternatives, best.Feasibility, best.Termination, best.Optimality, best.Objective);
+            alternatives, best.Feasibility, best.Termination, best.Optimality, best.Objective, currency: currency);
     }
 
     /// <summary>
@@ -211,6 +222,7 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
         return new PackingResult(status, raw.Containers, raw.Unpacked,
             new AlgorithmReport(config.Profile.Value(), raw.SolverName, deadline.ElapsedMs, config.Seed, timedOut,
                 raw.EffortLimitReached, stats.CandidatesEvaluated, stats.PlacementsAttempted, metrics),
-            score.Keys, warnings, termination: termination, optimality: optimality, objective: config.Objective);
+            score.Keys, warnings, termination: termination, optimality: optimality, objective: config.Objective,
+            currency: request.Currency);
     }
 }

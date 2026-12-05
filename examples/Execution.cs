@@ -151,9 +151,11 @@ public static class Execution
         var locks = OperatorLocks.LocksFromPlan(plan, containerIndex: 0, itemTypes: ["printer"]);
         var printerLock = locks[0];
         Console.WriteLine($"  locked: {printerLock.ItemType} {printerLock.Orientation} at {Ticks(printerLock.PositionTicks)}");
+        Console.WriteLine($"  by id:  {printerLock.PlacementId}");
         Say("The lock is read out of the plan's own placement reference. That is the only",
             "reason the two can be trusted to mean the same box: there is no second address",
-            "format to drift.");
+            "format to drift. It is checked by `placement_id` alone, so a re-solve that opens",
+            "the same containers in another order still finds it.");
         Console.WriteLine();
 
         var resolved = OperatorLocks.ResolveWithLocks(request, locks);

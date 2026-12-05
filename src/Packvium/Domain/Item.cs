@@ -288,7 +288,12 @@ public sealed class Item
 
     private ImmutableArray<Rotation> AdmittedRotations(IEnumerable<Rotation> allowed)
     {
-        var rotations = allowed.Where(rotation => !KeepUpright || Rotations.Upright.Contains(rotation)).ToImmutableArray();
+        var requested = allowed.ToImmutableArray();
+        if (ShapeType != ShapeType.ConvexHull && requested.Any(rotation => rotation.IsSigned()))
+        {
+            throw new ObjectRefusal("invalid_value", Rotations.SignedCodeNeedsAHull);
+        }
+        var rotations = requested.Where(rotation => !KeepUpright || rotation.IsUpright()).ToImmutableArray();
         return rotations.IsEmpty ? throw new ObjectRefusal("invalid_value", "at least one rotation must be allowed") : rotations;
     }
 

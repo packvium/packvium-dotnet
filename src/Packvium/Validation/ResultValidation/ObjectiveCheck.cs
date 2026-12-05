@@ -100,8 +100,7 @@ internal static class ObjectiveCheck
             return;
         }
         var gross = Json.PyInt(Json.Get(Json.Get(packed, "gross_weight", Json.EmptyObject), "ticks", new JsonInteger(0)), "gross_weight");
-        // A flat bag is billed on the package it conformed to.
-        var size = spec.FlatBag ? Extents.AchievedExtent(packed, clearance) : spec.Outer ?? spec.Inner;
+        var size = Extents.BilledSize(packed, spec, clearance);
         var charged = BigInteger.Max(gross, billing.DimensionalWeight(size));
         totals.Billable += charged;
         if (landed)

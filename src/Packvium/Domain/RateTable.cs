@@ -17,13 +17,21 @@ public sealed class UnratedWeightException(string message) : ArgumentException(m
 public sealed class RateTable
 {
     public RateTable(IEnumerable<long> weightBracketsG, IEnumerable<long> pricesMinor, long minimumChargeMinor = 0,
-        long fuelSurchargePermille = 0)
+        long fuelSurchargePermille = 0, string? currency = null)
     {
+        Currency = currency;
         WeightBracketsG = weightBracketsG.ToImmutableArray();
         PricesMinor = pricesMinor.ToImmutableArray();
         MinimumChargeMinor = minimumChargeMinor;
         FuelSurchargePermille = fuelSurchargePermille;
         Validate();
+    }
+
+    /// <summary>The 1.9 signature: a table that declares no currency.</summary>
+    public RateTable(IEnumerable<long> weightBracketsG, IEnumerable<long> pricesMinor, long minimumChargeMinor,
+        long fuelSurchargePermille)
+        : this(weightBracketsG, pricesMinor, minimumChargeMinor, fuelSurchargePermille, null)
+    {
     }
 
     public ImmutableArray<long> WeightBracketsG { get; }
@@ -33,6 +41,12 @@ public sealed class RateTable
     public long MinimumChargeMinor { get; }
 
     public long FuelSurchargePermille { get; }
+
+    /// <summary>
+    /// The ISO 4217 code the prices are in, or null for the request's own. Checked where the table
+    /// sits in a request, against the request's currency.
+    /// </summary>
+    public string? Currency { get; }
 
     /// <summary>
     /// The exact landed cost of one shipment at this billed weight, or null when the tariff does

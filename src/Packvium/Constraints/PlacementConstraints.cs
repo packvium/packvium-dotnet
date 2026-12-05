@@ -110,7 +110,11 @@ public sealed class SupportConstraint(double globalMinimum = 0.0) : IPlacementCo
 
     public ConstraintResult Evaluate(ConstraintContext context)
     {
-        if (context.Point.Z == 0 || !AppliesTo(context.Item))
+        if (context.Point.Z == 0)
+        {
+            return OnFloor(context);
+        }
+        if (!AppliesTo(context.Item))
         {
             return ConstraintResult.Allow();
         }
@@ -122,12 +126,32 @@ public sealed class SupportConstraint(double globalMinimum = 0.0) : IPlacementCo
         {
             return contact;
         }
+        return RatioAndCentroid(context, candidate, supporters, support.SupportingArea);
+    }
+
+    /// <summary>
+    /// A floor is whole support unless it is a pallet deck: then the deck is the one supporter,
+    /// judged by the same ratio and centre-of-gravity rule. The ground contact rules name
+    /// supporting items, and the floor is none, so they do not apply.
+    /// </summary>
+    private ConstraintResult OnFloor(ConstraintContext context)
+    {
+        if (context.Container.Deck is not { } deck)
+        {
+            return ConstraintResult.Allow();
+        }
+        var candidate = context.EnvelopeBox;
+        return RatioAndCentroid(context, candidate, [deck.AsBox()], PalletOverhang.DeckContactArea(deck, candidate));
+    }
+
+    private ConstraintResult RatioAndCentroid(ConstraintContext context, AxisAlignedBox candidate,
+        List<AxisAlignedBox> supporters, Int128 supportingArea)
+    {
         var required = Math.Max(GlobalMinimum, context.Item.Item.MinimumSupportRatio);
         if (required <= 0)
         {
             return ConstraintResult.Allow();
         }
-        var supportingArea = support.SupportingArea;
         var baseArea = context.EnvelopeDimensions.BaseArea;
         if (supportingArea < SupportRatio.RequiredArea(baseArea, SupportRatio.Scaled(required)))
         {

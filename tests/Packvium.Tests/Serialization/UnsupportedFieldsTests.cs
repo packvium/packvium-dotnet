@@ -3,17 +3,20 @@ using Xunit;
 
 namespace Packvium.Tests.Serialization;
 
-/// <summary>The message is the reference engine's at v1.1.0, with this engine's name in it.</summary>
+/// <summary>The message is the reference engine's, with this engine's name in it.</summary>
 public sealed class UnsupportedFieldsTests
 {
     [Fact]
-    public void NamesAReservedContainerFieldOnceHoweverManyContainersSetIt()
+    public void NamesEachPalletCombinationOnceInCodePointOrder()
     {
         const string request = """
-            {"items": [], "containers": [{"id": "b", "pallet_overhang_limit": null}, {"id": "c", "pallet_overhang_limit": 1}]}
+            {"items": [{"id": "a", "stop_index": 1}],
+             "containers": [{"id": "b", "pallet_overhang_limit": {}, "obstacles": [{}]},
+                            {"id": "c", "pallet_overhang_limit": {}, "axles": [], "obstacles": [{}]}]}
             """;
         Assert.Equal(
-            "unsupported_feature: the .NET engine does not yet implement container.pallet_overhang_limit; "
+            "unsupported_feature: the .NET engine does not yet implement container.pallet_overhang_limit+axles, "
+            + "container.pallet_overhang_limit+item.stop_index, container.pallet_overhang_limit+obstacles; "
             + "the request was rejected instead of silently ignoring public fields",
             Assert.Throws<UnsupportedFeatureException>(() => JsonApi.PackFromJson(JsonReader.Parse(request))).Message);
     }

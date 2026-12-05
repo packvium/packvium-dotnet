@@ -481,7 +481,7 @@ public sealed class SolverOrchestrator(
     /// </summary>
     private static bool FitsAlone(Container container, Dimensions dimensions) =>
         container.IsFlatBag
-            ? FlatBag.FitsAlone(container.InnerDimensions, dimensions)
+            ? FlatBag.FitsAlone(container.InnerDimensions, dimensions, container.SideGussetTicks)
             : dimensions.FitsInside(container.InnerDimensions);
 
     /// <summary>How many containers of each template a layout opened. O(P), once per layout.</summary>
@@ -791,13 +791,105 @@ public sealed class SolverOrchestrator(
     /// <summary>
     /// One container's trial for a round, and how many single-container solves it spent: a declared
     /// container is one solve; a made-to-measure one runs the rung chain and returns its trial
-    /// already fabricated.
+    /// already fabricated; a pallet frame packs its deck first.
     /// </summary>
     private (SingleContainerSolution Solution, int Trials) Trial(ISingleContainerSolver solver, Container container,
-        int sequence, ImmutableArray<ItemInstance> items, PackingConfig config, SearchStats stats, Deadline deadline) =>
-        container.MadeToMeasure is null
-            ? (solver.PackOne(container, sequence, items, config, stats, deadline), 1)
-            : MadeToMeasureTrial(solver, container, sequence, items, config, stats, deadline);
+        int sequence, ImmutableArray<ItemInstance> items, PackingConfig config, SearchStats stats, Deadline deadline)
+    {
+        if (container.MadeToMeasure is not null)
+        {
+            return MadeToMeasureTrial(solver, container, sequence, items, config, stats, deadline);
+        }
+        if (container.Deck is not null && container.Preloaded.IsEmpty)
+        {
+            return PalletTrial(solver, container, sequence, items, config, stats, deadline);
+        }
+        return (solver.PackOne(container, sequence, items, config, stats, deadline), 1);
+    }
+
+    /// <summary>
+    /// Packs the deck alone first and uses the overhang only when it places more. Every solver
+    /// starts at its frame's origin, the corner of the overhang zone, so a frame solve overhangs
+    /// even a load the deck holds, and is billed for it. The deck rung is the container as
+    /// declared; its trial moves onto the frame unchanged. At most two solves; a deck rung that did
+    /// not place everything proves nothing about the frame, so a trial that needed both is never
+    /// exhaustive. A frame with fixed items skips the rung, since they may already overhang.
+    /// </summary>
+    private static (SingleContainerSolution Solution, int Trials) PalletTrial(ISingleContainerSolver solver,
+        Container container, int sequence, ImmutableArray<ItemInstance> items, PackingConfig config, SearchStats stats,
+        Deadline deadline)
+    {
+        var rungConfig = config.WithPlacementCoordinates();
+        var deck = container.Deck!.Value;
+        var onDeck = solver.PackOne(PalletOverhang.DeckAlone(container), sequence, items, rungConfig, stats, deadline);
+        if (onDeck.State.PlacementCount == items.Length || onDeck.TimeLimitReached || deadline.Expired)
+        {
+            return (Moved(container, onDeck, deck.X, deck.Y), 1);
+        }
+        SingleContainerSolution framed;
+        try
+        {
+            framed = solver.PackOne(container, sequence, items, rungConfig, stats, deadline);
+        }
+        catch (TimeLimitReachedException)
+        {
+            return (Moved(container, onDeck, deck.X, deck.Y) with { Exhaustive = false, TimeLimitReached = true }, 1);
+        }
+        if (framed.State.PlacementCount > onDeck.State.PlacementCount)
+        {
+            return (Seated(container, framed, config) with { Exhaustive = false }, 2);
+        }
+        return (Moved(container, onDeck, deck.X, deck.Y) with
+        {
+            Exhaustive = false, TimeLimitReached = framed.TimeLimitReached,
+        }, 2);
+    }
+
+    /// <summary>
+    /// A trial's whole load moved by (dx, dy) on the frame, rebuilt so the state's points and index
+    /// describe the frame. Relative geometry is unchanged, so only a floor placement's support, its
+    /// overlap with the deck, is measured again. O(p) adds.
+    /// </summary>
+    private static SingleContainerSolution Moved(Container frame, SingleContainerSolution one, long dx, long dy)
+    {
+        var state = new ContainerState(frame, one.State.Sequence);
+        foreach (var placement in one.State.Placements)
+        {
+            var moved = placement with
+            {
+                Position = Shifted(placement.Position, dx, dy),
+                EnvelopeOrigin = Shifted(placement.EnvelopeOrigin, dx, dy),
+            };
+            if (moved.EnvelopeOrigin.Z == 0)
+            {
+                moved = moved with { SupportRatio = PalletOverhang.FloorSupportRatio(frame.Deck, moved.EnvelopeBox) };
+            }
+            state.Add(moved);
+        }
+        return one with { State = state, DominantLattice = false };
+    }
+
+    /// <summary>
+    /// A frame trial moved to the least overhang (<see cref="PalletOverhang.CentringOffset"/>), kept
+    /// where the solver left it if the move would leave a floor placement short of support. O(p).
+    /// </summary>
+    private static SingleContainerSolution Seated(Container frame, SingleContainerSolution one, PackingConfig config)
+    {
+        var (dx, dy) = PalletOverhang.CentringOffset(frame.Deck!.Value,
+            [.. one.State.Placements.Select(placement => placement.EnvelopeBox)]);
+        if (dx == 0 && dy == 0)
+        {
+            return one;
+        }
+        var seated = Moved(frame, one, dx, dy);
+        var support = new SupportConstraint(config.MinimumSupportRatio);
+        var floorHolds = seated.State.Placements.Where(placement => placement.EnvelopeOrigin.Z == 0).All(placement =>
+            support.Evaluate(new ConstraintContext(frame, [], placement.Instance, placement.EnvelopeOrigin,
+                placement.Rotation, placement.Dimensions, placement.EnvelopeDimensions)).Allowed);
+        return floorHolds ? seated : one;
+    }
+
+    private static Point Shifted(Point point, long dx, long dy) => new(point.X + dx, point.Y + dy, point.Z);
 
     /// <summary>
     /// Tries each solving envelope in ascending order and keeps the first that places every item;
@@ -837,6 +929,10 @@ public sealed class SolverOrchestrator(
             if (one.State.PlacementCount > 0)
             {
                 var trial = Fabricated(container, one);
+                if (!KeepsReserve(trial.State))
+                {
+                    trial = Fabricated(container, one, rung);
+                }
                 if (one.State.PlacementCount == items.Length)
                 {
                     return (trial, trials);
@@ -859,13 +955,22 @@ public sealed class SolverOrchestrator(
 
     /// <summary>
     /// A rung trial as the box cut for it: the achieved extent of its placements, envelope far
-    /// faces with clearance, rounded up onto the machine grid. O(p).
+    /// faces with clearance, rounded up onto the machine grid; or, given <paramref name="rung"/>, the
+    /// rung itself, which is already on the grid. O(p).
     /// </summary>
-    private static SingleContainerSolution Fabricated(Container declared, SingleContainerSolution one)
+    private static SingleContainerSolution Fabricated(Container declared, SingleContainerSolution one, Triple? rung = null)
     {
-        var achieved = FlatBag.ExtentOf(one.State.Placements.Select(placement => placement.EnvelopeBox));
+        var achieved = rung ?? FlatBag.ExtentOf(one.State.Placements.Select(placement => placement.EnvelopeBox));
         return one with { State = one.State.CopyWith(declared.Fabricate(achieved)), Exhaustive = false, DominantLattice = false };
     }
+
+    /// <summary>
+    /// Whether a fabricated box keeps its void-fill reserve. The reserve is a share of the box that
+    /// ships, so a box cut tight to its load can break a reserve the rung kept: the trial then cuts
+    /// the rung itself, on the grid by construction and solved under its reserve. O(1).
+    /// </summary>
+    private static bool KeepsReserve(ContainerState state) =>
+        !(state.Container.VoidFillReserveRatio > 0) || state.UsedVolumeTicks <= SupportRatio.UsableVolume(state.Container);
 
     private sealed record Plan(
         ImmutableArray<PackedContainer> Packed,

@@ -56,17 +56,27 @@ public sealed class PackedContainer(
 
     /// <summary>
     /// The largest envelope x2, y2 and z2 of its placements from its origin: a flat bag's conformed
-    /// package, or a made-to-measure box's extent before it is rounded onto the machine grid. Null
-    /// for any other container. O(p).
+    /// package, or a made-to-measure box's extent before it is rounded onto the machine grid; a
+    /// pallet's deck grown by the overhang it used, at its load's height. Null for any other
+    /// container. O(p).
     /// </summary>
-    public Dimensions? AchievedDimensions => Container.IsFlatBag || Container.MadeToMeasure is not null
-        ? FlatBag.ExtentOf(Placements.Select(placement => placement.EnvelopeBox)).AsDimensions()
-        : null;
+    public Dimensions? AchievedDimensions => Container.Deck is { } deck
+        ? PalletOverhang.AchievedDimensions(deck, EnvelopeBoxes())
+        : Container.IsFlatBag || Container.MadeToMeasure is not null
+            ? FlatBag.ExtentOf(Placements.Select(placement => placement.EnvelopeBox)).AsDimensions()
+            : null;
 
-    /// <summary>What a carrier measures: a bag's achieved package, else the declared outer size.</summary>
-    public Dimensions BilledDimensions => Container.IsFlatBag && AchievedDimensions is { } achieved
-        ? achieved
-        : Container.OuterDimensions ?? Container.InnerDimensions;
+    /// <summary>
+    /// What a carrier measures: a bag's achieved package, a pallet's footprint grown by its overhang,
+    /// else the declared outer size.
+    /// </summary>
+    public Dimensions BilledDimensions => Container.Deck is { } deck
+        ? PalletOverhang.BilledDimensions(Container, deck, EnvelopeBoxes())
+        : Container.IsFlatBag && AchievedDimensions is { } achieved
+            ? achieved
+            : Container.OuterDimensions ?? Container.InnerDimensions;
+
+    private AxisAlignedBox[] EnvelopeBoxes() => [.. ExpandPlacements().Select(placement => placement.EnvelopeBox)];
 
     /// <summary>This packed container as an item for the next nesting level.</summary>
     public Item AsItem(string? id = null, bool keepUpright = true, Weight? maxTopLoad = null) =>

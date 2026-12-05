@@ -127,6 +127,9 @@ public sealed class GridSolver : ISingleContainerSolver
         // share the stacking rule as well.
         Field(item.StackingGroup);
         Field(item.AcceptsStackingGroups);
+        // A prototype that is not a rigid box is refused, so a compressible type of the same size
+        // and weight must not join a rigid prototype's lattice and stack with no crush check.
+        Field(item.ShapeType.Value());
         return builder.ToString();
     }
 
@@ -145,6 +148,9 @@ public sealed class GridSolver : ISingleContainerSolver
                // The lattice counts cells against the rigid frame alone; a bag's girth rule couples
                // the axes, which the per-candidate check applies exactly.
                && !container.IsFlatBag
+               // The lattice rests every floor cell on the whole floor; a pallet's frame bears
+               // weight only on its deck, which the per-candidate support check reads.
+               && container.Deck is null
                && prototype.ShapeType == ShapeType.RigidCuboid;
     }
 

@@ -29,17 +29,40 @@ internal static class Bound
     /// <summary>No stated bound or gap passes 2^53 - 1, the largest integer every binding holds exactly.</summary>
     private static readonly BigInteger MaxBoundValue = (BigInteger.One << 53) - 1;
 
-    /// <summary>Where each covered objective reads (L0, L1, L2, L3, L4) in its own score order.</summary>
-    private static readonly Dictionary<string, int[]> Orders = new(System.StringComparer.Ordinal)
+    /// <summary>
+    /// Where each covered objective reads (L0, L1, L2, L3, L4) in its own score order, a term
+    /// standing for the one key only that objective ranks by.
+    /// </summary>
+    private static readonly Dictionary<string, Key[]> Orders = new(System.StringComparer.Ordinal)
     {
-        ["default"] = [0, 1, 2, 3, 4],
-        ["lowest_cost"] = [0, 2, 1, 3, 4],
+        ["default"] = [L(0), L(1), L(2), L(3), L(4)],
+        ["lowest_cost"] = [L(0), L(2), L(1), L(3), L(4)],
+        ["maximum_value"] = [L(0), new(0, Term.ValueForgone), L(1), L(2), L(3)],
+        ["open_dimension_height"] = [L(0), new(0, Term.AchievedHeight), L(1), L(2), L(3)],
+        ["maximum_volume"] = [new(0, Term.UnpackedVolumePpm), L(0), L(1), L(2), L(3)],
     };
 
     private static readonly ImmutableArray<string> GapNames = ["gap_key", "absolute_gap", "relative_gap"];
 
     /// <summary>Values sorted ascending, each with how many instances carry it.</summary>
     private readonly record struct Run(BigInteger Value, BigInteger Count);
+
+    /// <summary>The key only one objective ranks by; <see cref="Position"/> reads the five shared ones.</summary>
+    private enum Term
+    {
+        Position,
+        ValueForgone,
+        AchievedHeight,
+        UnpackedVolumePpm,
+    }
+
+    /// <summary>One entry of an objective's order: a position in (L0..L4), or its own term.</summary>
+    private readonly record struct Key(int Position, Term Term);
+
+    /// <summary>The request as the bound reads it.</summary>
+    private sealed record Inputs(List<Run> Volumes, List<Run> Weights, bool Shrinks, List<BoundContainer> Types);
+
+    private static Key L(int position) => new(position, Term.Position);
 
     /// <summary>The bound and the gap a result states, recomputed from the request, and the one route to optimal they open.</summary>
     public static void Check(JsonValue request, JsonValue result, Ordered<ItemSpec> items, Ordered<ContainerSpec> containers,
@@ -213,11 +236,66 @@ internal static class Bound
         {
             return (null, "status is 'invalid_result'");
         }
-        if (LowerBound(items, containers) is not { } vector)
+        var inputs = BoundInputs(items, containers);
+        if (LowerBound(inputs) is not { } vector)
         {
             return (null, "the request is past a declared ceiling");
         }
-        return ([.. order.Select(position => vector[position])], string.Empty);
+        ImmutableArray<BigInteger> stated = [.. order.Select(key => key.Term == Term.Position
+            ? vector[key.Position]
+            : ObjectiveTerm(key.Term, items, inputs, vector[0]))];
+        if (stated.Any(value => value > MaxBoundValue))
+        {
+            return (null, $"the {name} key is past the portable ceiling");
+        }
+        return (stated, string.Empty);
+    }
+
+    /// <summary>
+    /// The request as the bound reads it: every instance, fixed placements included (they are part
+    /// of their item's quantity), and every declared container type.
+    /// </summary>
+    private static Inputs BoundInputs(Ordered<ItemSpec> items, Ordered<ContainerSpec> containers)
+    {
+        var specs = items.Values.ToList();
+        var volumes = Runs(specs.Select(spec => new Run(spec.NominalVolume, Json.Int(spec.Quantity, "quantity"))));
+        var weights = Runs(specs.Select(spec => new Run(spec.Weight, Json.Int(spec.Quantity, "quantity"))));
+        var shrinks = specs.Any(spec => Json.Int(spec.Quantity, "quantity") > 0
+                                        && (spec.NestingHeight is not null || Json.IsText(spec.ShapeType, "convex_hull")
+                                            || Json.IsText(spec.ShapeType, "compressible")));
+        return new Inputs(volumes, weights, shrinks, [.. containers.Values.Select(Of)]);
+    }
+
+    /// <summary>
+    /// The key only one objective ranks by, each conditional on L0 like the five: the least value
+    /// forgone and the least summed top of a packing leaving <paramref name="unpacked"/> behind, and
+    /// the least unpacked share of requested volume any packing scores. O(t + c).
+    /// </summary>
+    private static BigInteger ObjectiveTerm(Term term, Ordered<ItemSpec> items, Inputs inputs, BigInteger unpacked)
+    {
+        if (term == Term.ValueForgone)
+        {
+            var values = Runs(items.Values.Select(spec => new Run(
+                Json.Truthy(spec.Value) ? Json.Int(spec.Value, "value") : BigInteger.Zero, Json.Int(spec.Quantity, "quantity"))));
+            return Smallest(values, unpacked);
+        }
+        if (inputs.Shrinks)
+        {
+            return 0;
+        }
+        if (term == Term.AchievedHeight)
+        {
+            var placed = Count(inputs.Volumes) - unpacked;
+            var floors = inputs.Types.Select(type => type.BaseArea).Where(area => area > 0).ToList();
+            return placed > 0 && floors.Count > 0 ? Exact.CeilDiv(Smallest(inputs.Volumes, placed), floors.Max()) : 0;
+        }
+        var requested = Total(inputs.Volumes);
+        var capacity = CapacityTotal(inputs.Types.Select(type => (BigInteger?)type.Usable), [.. inputs.Types.Select(type => type.Quantity)]);
+        if (requested.IsZero || capacity is not { } usable)
+        {
+            return 0;
+        }
+        return Exact.CeilDiv(BigInteger.Max(0, requested - usable) * PartsPerMillion.Scale, requested);
     }
 
     /// <summary>
@@ -226,15 +304,9 @@ internal static class Bound
     /// refusal predicate withholds it. An instance that can occupy less than its box drops every
     /// volume term, because nominal volumes then stop summing.
     /// </summary>
-    private static ImmutableArray<BigInteger>? LowerBound(Ordered<ItemSpec> items, Ordered<ContainerSpec> containers)
+    private static ImmutableArray<BigInteger>? LowerBound(Inputs inputs)
     {
-        var specs = items.Values.ToList();
-        var volumes = Runs(specs.Select(spec => new Run(spec.NominalVolume, Json.Int(spec.Quantity, "quantity"))));
-        var weights = Runs(specs.Select(spec => new Run(spec.Weight, Json.Int(spec.Quantity, "quantity"))));
-        var shrinks = specs.Any(spec => Json.Int(spec.Quantity, "quantity") > 0
-                                        && (spec.NestingHeight is not null || Json.IsText(spec.ShapeType, "convex_hull")
-                                            || Json.IsText(spec.ShapeType, "compressible")));
-        var types = containers.Values.Select(Of).ToList();
+        var (volumes, weights, shrinks, types) = (inputs.Volumes, inputs.Weights, inputs.Shrinks, inputs.Types);
         var quantities = types.Select(type => type.Quantity).ToList();
         var usable = CapacityTotal(types.Select(type => (BigInteger?)type.Usable), quantities);
         var payload = CapacityTotal(types.Select(type => type.Payload), quantities);

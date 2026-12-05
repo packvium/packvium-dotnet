@@ -4,6 +4,76 @@ What changed in `Packvium` on NuGet, release by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0]
+
+Matches Packvium 1.10.0: all 486 packing requests with a recorded answer and all 19 requests
+that must be refused in the 1.10.0 conformance corpus, byte for byte in canonical form, all 76
+commerce cases, the execution plan of every one of those results, the six operator-lock cases,
+all 511 operational-artifact cases, all 382 malformed-request cases, all 152 plan-revision
+cases, the 3 cases that pin the unsupported-placements warning, the 12 that pin an unpacked
+reason, every case of the shared objective-bound and nested-beam scenes, and every case of the
+full result-validation suite. Every runner-up in `alternatives` is valid and equal to the
+reference engine's, every request of the unit-spelling cover gets the same answer in ticks, and
+every result numbers its containers per type. A feature release; callers must check the
+behaviour changes under *Changed*.
+
+### Added
+
+- **Pallet overhang.** `Container(palletOverhangLimit: new OverhangLimit(length, width))`, or
+  `container.pallet_overhang_limit`, lets a load pass the deck by that length at each end and
+  width at each side. Only the deck bears weight; the packed pallet reports
+  `achieved_dimensions` and is billed and handed up at the larger of its declared footprint and
+  that size. A load the deck holds is never overhung. Refused beside access directions, axles,
+  made-to-measure, obstacles, a void-fill reserve, any `stop_index` or a flat bag.
+- **Made-to-measure boxes keep a void-fill reserve,** cut larger on the machine's grid when the
+  tight cut would break it. A plan revision turns a box an approved plan already cut into a stock
+  container `<type>@<revision>#<n>`, and `PlanRevision.VerifyChain` needs that revision's
+  artifact (`artifact_required`).
+- **Nested packing carries a beam across levels:** `NestedPacker.Pack(items, levels,
+  levelBeamWidth)` keeps the K best chains from one level to the next; K = 1 is the greedy
+  chain, answer for answer.
+- **Certified optimality bounds for `maximum_value`, `open_dimension_height` and
+  `maximum_volume`,** each with the key only that objective ranks by.
+- **`currency`:** an optional ISO 4217 code on the request and on each `rate_table`, echoed on
+  the result and every alternative and never scored. `Packer.Pack(items, containers,
+  fixedPlacements, currency)` and `PackingResult.Currency` carry it on objects.
+- **Gusseted bags:** `deformable_boundary.kind: "gusseted_bag"` with `side_gusset_depth`
+  (`FlatBag.GussetedBag`, `sideGussetDepth`) widens the width girth to `b + c <= W + G`.
+- **`placement_id` on every placement:** the canonical JSON of `[container id, x, y, z,
+  item_type, orientation]`, from `PlacementId.Of`. Fixed placements, revision events, the
+  execution plan and operator locks may quote it.
+- **24 proper rotations for convex hulls:** signed codes such as `-L-W+H` in
+  `allowed_rotations`, results, fixed placements and revision events (`Rotations.Every`); the
+  default stays the six legacy codes.
+- **The public API stays source- and binary-compatible with 1.9.0.** Every constructor and
+  method that gained a parameter keeps its 1.9 signature as an overload: `Container`,
+  `FixedPlacement`, `PlacementLock`, `RateTable`, `PackingRequest`, `PackingResult`,
+  `FlatBag.GirthAdmits` and `FitsAlone`, and `FixedPlacementShapes.Read`. `PackingCall` keeps
+  its eight-argument constructor and eight-element deconstruction beside the ones with
+  `Currency`. `Rotation` gains 18 members, the signed codes, as additions; a `switch` over it
+  should handle them.
+
+### Changed
+
+- **`units` refuses every key but `length`:** `{"length": "cm", "weight": "kg"}` used to read
+  bare weights as grams; it is now `invalid_request` / `not_allowed` at `/units/weight`.
+- **A result without `placement_id` no longer validates:** `ResultValidation.Validate` reports
+  `placement_id_mismatch` on every placement of a result a 1.9 engine produced, and
+  `duplicate_placement_id` on a repeated one. Re-pack, or validate it with the 1.9 package.
+  A result must also echo the request's `currency` (`currency_mismatch`).
+- **Operator locks resolve by `placement_id`:** a lock read from a plan carries the placement's
+  id, and `OperatorLocks.ResolveWithLocks` checks it by that id rather than by the container's
+  position in the emitted list, which the contract does not fix. A lock built without an id
+  keeps the index rule.
+- **Artifact exports refuse an integer past 2^53 - 1** with `number_out_of_range` instead of
+  clamping it.
+- **New refusals:** a signed rotation on anything but a convex hull (`invalid_value`); an item
+  whose `keep_upright` leaves none of its `allowed_rotations`; a fixed placement whose
+  `placement_id` does not name its own position (`invalid_fixed_placement`), and a revision
+  event whose `placement_id` is not a string (`invalid_event`); a rate table
+  whose `currency` differs from the request's, or names one the request does not; a pallet
+  overhang beside the features above.
+
 ## [1.9.0]
 
 Matches Packvium 1.9.0: all 473 packing requests with a recorded answer and all 12 requests

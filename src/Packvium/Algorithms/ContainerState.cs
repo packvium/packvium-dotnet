@@ -127,11 +127,17 @@ public sealed class ContainerState
 
     /// <summary>
     /// The dimensional weight, in weight ticks, a carrier bills for this container as filled: a flat
-    /// bag on its running extents, and nothing by volume while it is empty; a rigid container on its
-    /// declared outer size, else its inner size. O(1).
+    /// bag on its running extents, and nothing by volume while it is empty; a pallet at the footprint
+    /// its load reached; a rigid container on its declared outer size, else its inner size. O(1), but
+    /// O(p) for a pallet: the state tracks no lowest corner, and pallets are deck-first trials of few boxes.
     /// </summary>
     public long BilledDimensionalTicks(PackingConfig config)
     {
+        if (Container.Deck is { } deck)
+        {
+            return Billing.DimensionalTicks(PalletOverhang.BilledDimensions(Container, deck,
+                [.. Placements.Select(placement => placement.EnvelopeBox)]), config);
+        }
         if (!Container.IsFlatBag)
         {
             return Billing.DimensionalTicks(Container.OuterDimensions ?? Container.InnerDimensions, config);
@@ -200,12 +206,16 @@ public sealed class ContainerState
         }
     }
 
-    /// <summary>Records a placement for a solver that never queries extreme points (a proven lattice).</summary>
-    public void AddDirect(Placement placement) => Record(placement);
+    /// <summary>
+    /// Records a placement for a solver that never queries extreme points (a proven lattice). Only the
+    /// lattice and the block loader place directly, and both admit rigid boxes alone, so no direct
+    /// placement is ever compressed by the load above it and its volume is its own.
+    /// </summary>
+    public void AddDirect(Placement placement) => Record(placement, direct: true);
 
-    private void Record(Placement placement)
+    private void Record(Placement placement, bool direct = false)
     {
-        var compression = CompressionSensitive || placement.Instance.Item.ShapeType == ShapeType.Compressible;
+        var compression = !direct && (CompressionSensitive || placement.Instance.Item.ShapeType == ShapeType.Compressible);
         UsedVolumeTicks = compression
             ? Loads.UsedVolumeWithCurrentLoads([.. Placements, placement])
             : checked(UsedVolumeTicks + Nesting.UsedVolumeDelta(Placements, placement));
@@ -214,7 +224,7 @@ public sealed class ContainerState
         var item = placement.Instance.Item;
         StackSensitive = StackSensitive || item.IsStackSensitive;
         RouteSensitive = RouteSensitive || item.StopIndex is not null;
-        CompressionSensitive = compression;
+        CompressionSensitive = direct ? CompressionSensitive : compression;
         var box = placement.EnvelopeBox;
         (MaxX, MaxY, MaxZ) = (Math.Max(MaxX, box.X2), Math.Max(MaxY, box.Y2), Math.Max(MaxZ, box.Z2));
     }

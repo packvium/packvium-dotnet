@@ -131,7 +131,7 @@ public sealed class RequestRulesTests
         { "stacking-group-empty", "invalid_value", "/items/0/stacking_group", "must not be empty" },
         { "accepts-stacking-groups-entry-number", "wrong_type", "/items/0/accepts_stacking_groups/1", "must be a string" },
         { "deformable-boundary-kind-unknown", "not_allowed", "/containers/0/deformable_boundary/kind",
-            "must be one of [\"flat_bag\"]" },
+            "must be one of [\"flat_bag\",\"gusseted_bag\"]" },
         { "flat-bag-with-axles", "not_allowed", "/containers/0/axles", "cannot be combined with deformable_boundary" },
         { "made-to-measure-minimum-zero", "invalid_value", "/containers/0/made_to_measure/minimum/width", "must be positive" },
         { "made-to-measure-off-grid", "invalid_value", "/containers/0/made_to_measure/increment/length",

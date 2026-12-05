@@ -142,7 +142,7 @@ public static class ExecutionPlan
         if (loadingOrder is null)
         {
             return ("unavailable", [.. placements.Select(placement =>
-                (JsonValue)Object(("placement", PlacementReference(containerIndex, placement))))]);
+                (JsonValue)Object(("placement", StepReference(containerIndex, placement))))]);
         }
         if (!loadingOrder.Order().SequenceEqual(Enumerable.Range(0, placements.Length)))
         {
@@ -151,7 +151,27 @@ public static class ExecutionPlan
         }
         return ("loading", [.. loadingOrder.Select((placementIndex, step) => (JsonValue)Object(
             ("sequence", new JsonInteger(step + 1)),
-            ("placement", PlacementReference(containerIndex, placements[placementIndex]))))]);
+            ("placement", StepReference(containerIndex, placements[placementIndex]))))]);
+    }
+
+    /// <summary>
+    /// <see cref="PlacementReference"/> plus the result placement's <c>placement_id</c>, copied rather
+    /// than derived, when the result carries one. A canonical projection (a golden) has no ids, so
+    /// its plan keeps the bytes it always had. Locks read the id from here.
+    /// </summary>
+    private static JsonObject StepReference(int containerIndex, JsonValue placement)
+    {
+        var reference = PlacementReference(containerIndex, placement);
+        if (Mapping(placement).Get("placement_id") is not { } identifier)
+        {
+            return reference;
+        }
+        if (identifier is not JsonString { Value.Length: > 0 })
+        {
+            throw new ExecutionPlanException(
+                $"placement_id {PythonRepr.Repr(identifier)} is not a non-empty string");
+        }
+        return reference.With("placement_id", identifier);
     }
 
     private static JsonObject Alternative(int index, ImmutableArray<JsonValue> winnerScore, JsonObject alternative)

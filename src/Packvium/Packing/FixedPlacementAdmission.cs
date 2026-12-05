@@ -50,7 +50,7 @@ public static class FixedPlacementAdmission
         ImmutableArray<PackedContainer> packed =
         [
             .. grouped.Select(group => new PackedContainer(containers[group.ContainerId], checked((int)group.Sequence),
-                WithSupportAndLoads(group.Placements))),
+                WithSupportAndLoads(group.Placements, containers[group.ContainerId].Deck))),
         ];
         RequireValidAlone(request, packed, minimumSupportRatio, clearance);
         var taken = packed.SelectMany(container => container.Placements).Select(placement => placement.Instance.Id)
@@ -182,20 +182,20 @@ public static class FixedPlacementAdmission
     /// it: the set is one arrangement, and listing order is not physics. O(k^2) for k fixed items
     /// in one container.
     /// </summary>
-    private static ImmutableArray<Placement> WithSupportAndLoads(List<Placement> placements)
+    private static ImmutableArray<Placement> WithSupportAndLoads(List<Placement> placements, Deck? deck)
     {
         var supported = placements.Select((placement, index) =>
-            placement with { SupportRatio = SupportRatio([.. placements.Where((_, other) => other != index)], placement) })
+            placement with { SupportRatio = SupportRatio([.. placements.Where((_, other) => other != index)], placement, deck) })
             .ToList();
         var loads = LoadPropagation.TopLoads(LoadUnit.From(supported));
         return [.. supported.Select((placement, index) => placement with { TopLoad = new Weight(loads[index]) })];
     }
 
-    private static double SupportRatio(List<Placement> others, Placement placement)
+    private static double SupportRatio(List<Placement> others, Placement placement, Deck? deck)
     {
         if (placement.EnvelopeOrigin.Z == 0)
         {
-            return 1.0;
+            return PalletOverhang.FloorSupportRatio(deck, placement.EnvelopeBox);
         }
         var support = DirectSupportView.For(others, placement.Instance, placement.EnvelopeBox);
         return DecimalRendering.TrueDivide(support.SupportingArea, placement.EnvelopeDimensions.BaseArea);

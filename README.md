@@ -9,14 +9,14 @@ return identical results at the same version; Rust and JavaScript return a valid
 above the objective floor. Every release is checked against the reference engine, the Python
 package `packvium`, byte for byte.
 
-> **Version 1.9.0.** This release corresponds to Packvium 1.9.0 in the other languages, and
-> it was checked against the 1.9.0 conformance corpus: every packing request, every commerce case,
+> **Version 1.10.0.** This release corresponds to Packvium 1.10.0 in the other languages, and
+> it was checked against the 1.10.0 conformance corpus: every packing request, every commerce case,
 > every execution plan, every operator-lock scenario, every operational-artifact case, every
 > malformed-request case, every plan-revision case, every case that pins the
 > unsupported-placements warning or an unpacked reason, every objective-bound case, and every
 > result-validation case.
 > Field names, status codes and the objective vector stay the same for all of 1.x.
-> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.9.0/docs/GUARANTEES.md)
+> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.10.0/docs/GUARANTEES.md)
 > before relying on a result.
 
 ## Contents
@@ -28,6 +28,9 @@ package `packvium`, byte for byte.
 - [Constraints and objectives](#constraints-and-objectives)
 - [Optimality: the lower bound and the gap](#optimality-the-lower-bound-and-the-gap)
 - [Boxes cut to measure, flat bags and stacking groups](#boxes-cut-to-measure-flat-bags-and-stacking-groups)
+- [Pallets with an overhanging load](#pallets-with-an-overhanging-load)
+- [Nested packing](#nested-packing)
+- [Placement ids](#placement-ids)
 - [Validating a result](#validating-a-result)
 - [Commerce](#commerce)
 - [Execution plans](#execution-plans)
@@ -47,7 +50,7 @@ package `packvium`, byte for byte.
 ## Install
 
 ```bash
-dotnet add package Packvium --version 1.9.0
+dotnet add package Packvium --version 1.10.0
 ```
 
 The package targets **.NET 8** (`net8.0`) and **.NET 10** (`net10.0`), and has no runtime
@@ -159,7 +162,9 @@ Every closed vocabulary of the schema is refused as `not_allowed` at its pointer
 units (only the codes `mm`, `cm`, `m`, `in`, `ft` and `mg`, `g`, `kg`, `oz`, `lb`; `ticks` is not
 an output unit) and a fixed placement's `orientation`. A `nesting_height` not below the item's
 height is `invalid_value`. Without an `output` block the result is written in the request's own
-`units.length`, spelt as its code (`" Inches "` writes `in`, `tick` writes `mm`). When a request
+`units.length`, spelt as its code (`" Inches "` writes `in`, `tick` writes `mm`). `units` is
+closed too: `length` is its only key, so `{"length": "cm", "weight": "kg"}`, which used to read
+bare weights as grams, is refused as `not_allowed` at `/units/weight`. When a request
 breaks several rules, the first is named in this order: unsupported fields, units, output,
 configuration, each item, item ids, each container, container ids, fixed placements.
 
@@ -187,12 +192,31 @@ catch (InvalidRequestException refusal)
 }
 ```
 
-A key the reader does not recognise on an item or a container is still ignored.
-`container.pallet_overhang_limit` is reserved in the schema and not implemented by any engine,
-so a request that sets it is refused with `UnsupportedFeatureException` (`unsupported_feature`)
-rather than packed as if it were absent. The other refusals a caller may want to catch by type
-are public too: `UnknownSolverException`, `UnknownObjectiveException` and `PolicyException`, each
+A key the reader does not recognise on an item or a container is still ignored. A combination
+no engine implements, such as a pallet overhang beside axles, is refused with
+`UnsupportedFeatureException` (`unsupported_feature`) rather than packed as if the field were
+absent. The other refusals a caller may want to catch by type are public too: `UnknownSolverException`, `UnknownObjectiveException` and `PolicyException`, each
 an `ArgumentException`.
+
+A request may declare its `currency`, an ISO 4217 code such as `"EUR"`, and so may each
+container's `rate_table`. The result and every alternative echo the request's code; it is never
+converted, priced or ranked by. A rate table that names a currency needs the request to name
+the same one: one in another currency is refused, and so is one beside a request that names
+none. On objects the code is the last argument of `Packer.Pack`
+and the result's `Currency`:
+
+```csharp
+using Packvium.Domain;
+using Packvium.Packing;
+using Packvium.Units;
+
+var quoted = new Packer(new PackingConfig(objective: "lowest_landed_cost", dimensionalWeightDivisor: 5000, timeLimitMs: 60_000)).Pack(
+    [new Item("mug", Dimensions.Mm("100", "100", "100"), Weight.Parse("400 g"), quantity: 2)],
+    [new Container("box", Dimensions.Mm("300", "200", "150"),
+        rateTable: new RateTable([6_000, 20_000], [900, 1_500], currency: "EUR"))],
+    [], currency: "EUR");
+Console.WriteLine($"{quoted.Score[1]} {quoted.Currency}");   // 900 EUR
+```
 
 `JsonApi.PackFromJson(request, extensions)` also takes an `ExtensionRegistry` of your own
 rules. They are added after the rules the request's `policy` block compiles to, never put in
@@ -241,6 +265,33 @@ benchmarks are scored, so one large item can beat two small ones:
 var fillTheSpace = new PackingConfig(objective: "maximum_volume", timeLimitMs: 60_000);
 ```
 
+A box can be turned six ways, and those six codes (`LWH`, `LHW`, `WLH`, `WHL`, `HLW`, `HWL`) stay
+every item's default. A `convex_hull` item may also list the 18 signed codes that complete the
+24 proper rotations, such as `-L-W+H`, the half-turn about the vertical: which of the item's
+edges lies along x, y and z, and in which direction. No rotation ever mirrors a hull. A signed
+code on anything but a hull is refused as `invalid_value`, and rotation ties break by the
+table's order, never by the text of a code:
+
+```csharp
+using Packvium.Serialization;
+
+var result = JsonApi.PackFromJson(JsonReader.Parse("""
+    {"items": [{"id": "wedge", "quantity": 2, "shape_type": "convex_hull",
+                "allowed_rotations": ["LWH", "-L-W+H"],
+                "dimensions": {"length": "100", "width": "100", "height": "100"},
+                "hull_vertices": [{"x": "0", "y": "0", "z": "0"}, {"x": "100", "y": "0", "z": "0"},
+                                  {"x": "0", "y": "100", "z": "0"}, {"x": "0", "y": "0", "z": "100"},
+                                  {"x": "100", "y": "0", "z": "100"}, {"x": "0", "y": "100", "z": "100"}]}],
+     "containers": [{"id": "crate", "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
+    """));
+var placements = ((JsonArray)((JsonObject)((JsonArray)result.Require("containers")).Items[0]).Require("placements")).Items;
+Console.WriteLine(string.Join(", ", placements.Select(placement => ((JsonString)((JsonObject)placement).Require("orientation")).Value)));
+// LWH, -L-W+H: two halves of one cube
+```
+
+`Rotations.Every` lists all 24 in table order, and `Rotations.All` the six legacy ones. An item
+whose `keep_upright` leaves none of its listed rotations is refused at its `allowed_rotations`.
+
 With the default `minimumSupportRatio` of 0 an item may stand above the floor with nothing
 under it. Such a result ends its `Warnings` with
 `unsupported_placements: N placement(s) rest on nothing above the container floor; set
@@ -267,8 +318,9 @@ var restricted = new Packer(PackingConfig.Balanced(timeLimitMs: 60_000),
 
 ## Optimality: the lower bound and the gap
 
-Under the `default` and `lowest_cost` objectives every packed result, and every entry of its
-`alternatives`, states a lower bound on its score in `optimality.lower_bound`: in the result's
+Under every objective but the two priced by billed weight (`shipping_cost` and
+`lowest_landed_cost`), every packed result, and every entry of its `alternatives`, states a lower
+bound on its score in `optimality.lower_bound`: in the result's
 own score order, the least score any packing that obeys the request's rules can have. It is
 worked out from the request alone (counts, volumes, weights, payloads, item limits, inventory
 and costs, with the geometry relaxed away), once per pack and before any solver runs, over
@@ -283,8 +335,12 @@ clock.
   bound there, and `relative_gap` `{"numerator": absolute_gap, "denominator": bound}`, unreduced,
   left out when the bound there is 0. The gap is an upper limit on what a longer search could
   gain on that key, not a claim that the gain exists.
-- The bound is **withheld**, and the result carries only `optimality.code`, for any other
-  objective, a custom `ISolutionScorer`, a request with a made-to-measure container, or one whose
+- `maximum_value`, `open_dimension_height` and `maximum_volume` each rank by one key the other
+  objectives do not: the least value left behind, the least summed height of the load, and the
+  least share of the requested volume left behind. Their bound states that key too, in the
+  objective's own score order.
+- The bound is **withheld**, and the result carries only `optimality.code`, for the two
+  billed-weight objectives, a custom `ISolutionScorer`, a request with a made-to-measure container, or one whose
   sums pass the bound's declared ceiling, and on an `infeasible` or `invalid_result` answer. The
   pack still answers.
 
@@ -332,7 +388,17 @@ if (stated.TryGetValue("relative_gap", out var gap) && gap is RelativeGap ratio)
 Here the four books fill the box's volume as well as any packing can, so the score meets the
 bound on every key up to the stack height, the fifth: the books stand 722400 ppm of the box's
 height taller than their volume spread over its floor would. Under `maximum_volume` the same
-pack states no bound and is `feasible` with `not_proven`.
+pack is proven optimal, because that objective ranks the share of volume left behind first and
+reads the stack height only as its last key:
+
+```csharp
+var byVolume = new Packer(new PackingConfig(objective: "maximum_volume")).Pack(
+    [new Item("book", Dimensions.Mm("210", "140", "30"), quantity: 4)],
+    [new Container("box", Dimensions.Mm("400", "300", "250"))]);
+var stated = byVolume.Optimality.Attributes.ToDictionary(attribute => attribute.Key, attribute => attribute.Value);
+Console.WriteLine($"{byVolume.Status.Value()} {byVolume.Optimality.Code} [{string.Join(", ", (ImmutableArray<long>)stated["lower_bound"])}]");
+// optimal proven_optimal [0, 0, 1, 0, 882400]
+```
 
 ## Boxes cut to measure, flat bags and stacking groups
 
@@ -353,8 +419,25 @@ Console.WriteLine($"{box.Container.InnerDimensions.Length.Ticks / Length.TicksPe
 // 210 mm for 305
 ```
 
-A JSON request that gives such a container axles, obstacles or a void-fill reserve, or a fixed
-placement, is refused with `UnsupportedFeatureException`.
+A machine may keep a void-fill reserve (`voidFillReserveRatio`): the share of the box that ships
+left for dunnage. When the tight cut around the load would break it, the machine cuts a larger
+box on its grid instead, up to its largest size. Two 100 mm cubes cut tight make a 210 x 110 x
+110 mm box; with a quarter reserved, the machine cuts 210 x 210 x 110 mm:
+
+```csharp
+Triple Sides(string length) => new(Length.Mm(length).Ticks, Length.Mm(length).Ticks, Length.Mm(length).Ticks);
+var reserving = new Container("machine", Dimensions.Mm("610", "610", "610"), costMinor: 40, voidFillReserveRatio: 0.25,
+    madeToMeasure: new MadeToMeasure(minimum: Sides("60"), increment: Sides("25"), costPerSquareMetreMinor: 1000));
+var pair = new Item("cube", Dimensions.Mm("100", "100", "100"), Weight.Parse("1 kg"), quantity: 2);
+var cut = new Packer(new PackingConfig(SolverProfile.Fast, 60_000)).Pack([pair], [reserving]).Containers[0];
+var inner = cut.Container.InnerDimensions;
+Console.WriteLine($"{inner.Length.Ticks / Length.TicksPerMm} x {inner.Width.Ticks / Length.TicksPerMm} x {inner.Height.Ticks / Length.TicksPerMm} mm");
+// 210 x 210 x 110 mm
+```
+
+A JSON request that gives such a container axles or obstacles, or a fixed placement, is refused
+with `UnsupportedFeatureException`. A plan revision treats a box an approved plan already cut as
+stock (see [Fixed placements and plan revisions](#fixed-placements-and-plan-revisions)).
 
 A **flat bag** (`deformableBoundary: FlatBag.Kind`, or `"deformable_boundary": {"kind":
 "flat_bag"}`) reads `InnerDimensions` as a poly mailer's flat length, flat width and largest
@@ -370,6 +453,21 @@ Console.WriteLine(string.Join(", ", bags.Containers.Select(bag => bag.AchievedDi
 // 40, 20
 ```
 
+A **gusseted bag** (`deformableBoundary: FlatBag.GussetedBag` with `sideGussetDepth`, or
+`"deformable_boundary": {"kind": "gusseted_bag", "side_gusset_depth": "25"}`) folds that much
+extra material into each long side, so the width rule becomes width plus thickness at most the
+flat width plus the gusset. The 150 mm pouch below holds two 20 mm books flat and three with a
+25 mm gusset:
+
+```csharp
+var pouch = new Container("pouch", Dimensions.Mm("300", "150", "100"), deformableBoundary: FlatBag.GussetedBag,
+    sideGussetDepth: Length.Mm("25"));
+var thinBooks = new Item("book", Dimensions.Mm("200", "100", "20"), Weight.Parse("300 g"), quantity: 4,
+    allowedRotations: [Rotation.LWH]);
+var bagged = new Packer(new PackingConfig(SolverProfile.Fast, 60_000)).Pack([thinBooks], [pouch]);
+Console.WriteLine($"{bagged.Containers[0].Placements.Length} books in the pouch");   // 3 books in the pouch
+```
+
 **Stacking groups** say which items may rest directly on which: `stackingGroup` names an
 item's class and `acceptsStackingGroups` the classes it may carry. An empty list carries
 anything; a non-empty one is closed, so an item with no class rests on no constrained item, and
@@ -382,6 +480,93 @@ var crate = new Item("crate", Dimensions.Mm("400", "400", "400"), Weight.Parse("
     stackingGroup: "crate");
 ```
 
+## Pallets with an overhanging load
+
+Goods may stand a little past a pallet's deck. `palletOverhangLimit` (`pallet_overhang_limit`)
+says how far: a length past each end and a width past each side, with zero forbidding it on that
+axis. Every solver packs the solving frame, the deck grown by the limit on every side, whose
+origin is the corner of the overhang zone, so the deck starts at the limit and no coordinate is
+negative. Only the deck bears weight: a placement on the floor rests on its overlap with the
+deck, judged by the same support ratio and centre-of-gravity rule as a supporting box. A load the
+deck holds is never overhung. The packed pallet reports `achieved_dimensions`, the deck grown by
+the overhang actually used, and is billed and handed to the next nesting level at the larger of
+that and its declared footprint.
+
+```csharp
+var euro = new Container("euro", Dimensions.Mm("1200", "800", "1000"), maxPayload: Weight.Parse("1000 kg"),
+    palletOverhangLimit: new OverhangLimit(Length.Mm("50"), Length.Mm("50")));
+var oversized = new Item("crate", Dimensions.Mm("1250", "850", "400"), Weight.Parse("10 kg"));
+var loaded = new Packer(new PackingConfig(SolverProfile.Balanced, timeLimitMs: 60_000, minimumSupportRatio: 0.75))
+    .Pack([oversized], [euro]);
+var corner = loaded.Containers[0].Placements[0].Position;
+Console.WriteLine($"{corner.X / Length.TicksPerMm}, {corner.Y / Length.TicksPerMm} mm");   // 25, 25 mm: 25 mm past every deck edge
+```
+
+Without the limit the crate fits nowhere. A pallet overhang beside access directions, axles,
+made-to-measure, obstacles, a void-fill reserve, a flat bag or any `stop_index` is refused.
+
+## Nested packing
+
+`NestedPacker.Pack(items, levels)` packs units into cartons and cartons onto pallets in one
+call: every container a level opens becomes an item of the next level, at its outer size and
+gross weight. By default each level keeps its own best answer and hands it up. A level beam
+width K keeps the K best chains from one level to the next and lets the outermost level's score
+pick the winner; K = 1 is the greedy chain, answer for answer:
+
+```csharp
+Item[] goods =
+[
+    new("mug", Dimensions.Mm("120", "120", "100"), Weight.Parse("400 g"), quantity: 24),
+    new("plate", Dimensions.Mm("260", "260", "20"), Weight.Parse("600 g"), quantity: 16),
+];
+PackingLevel[] levels =
+[
+    new("carton",
+    [
+        new Container("box-s", Dimensions.Mm("300", "300", "300"), outerDimensions: Dimensions.Mm("310", "310", "310"),
+            tareWeight: Weight.Parse("300 g"), maxPayload: Weight.Parse("15 kg"), costMinor: 120),
+        new Container("box-l", Dimensions.Mm("400", "400", "400"), outerDimensions: Dimensions.Mm("412", "412", "412"),
+            tareWeight: Weight.Parse("500 g"), maxPayload: Weight.Parse("25 kg"), costMinor: 180),
+    ], PackingConfig.Fast(timeLimitMs: 60_000)),
+    new("pallet",
+    [
+        new Container("euro", Dimensions.Mm("1200", "800", "1400"), tareWeight: Weight.Parse("25 kg"),
+            maxPayload: Weight.Parse("700 kg"), costMinor: 1500),
+    ]),
+];
+foreach (var width in (int[])[1, 3])
+{
+    var chain = NestedPacker.Pack(goods, levels, levelBeamWidth: width);
+    Console.WriteLine($"width {width}: {string.Join(", ", chain.Levels[0].Containers.Select(packed => packed.Container.Id))}, "
+                      + $"pallet unused {chain.Levels[^1].Score[3]} ppm");
+}
+// width 1: box-l, box-s, pallet unused 925799 ppm
+// width 3: box-l, box-l, pallet unused 895930 ppm
+```
+
+A width below 1 is refused.
+
+## Placement ids
+
+Every placement in a result, and in every alternative, starts with its `placement_id`: the RFC
+8785 canonical JSON of `[container id, x, y, z, item type, orientation]`, with the position in
+ticks. It is a pure function of the placement, so every engine derives the same text and every
+validator recomputes it. A fixed placement, a plan revision's events and the execution plan may
+quote it; a fixed placement whose id does not name its own position is refused as
+`invalid_fixed_placement`.
+`PlacementId.Of` spells it:
+
+```csharp
+var request = JsonReader.Parse("""
+    {"items": [{"id": "box", "quantity": 2, "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+     "containers": [{"id": "carton", "inner_dimensions": {"length": "100", "width": "50", "height": "50"}}]}
+    """);
+var packedResult = JsonApi.PackFromJson(request);
+var first = (JsonObject)((JsonArray)((JsonObject)((JsonArray)packedResult.Require("containers")).Items[0]).Require("placements")).Items[0];
+Console.WriteLine(((JsonString)first.Require("placement_id")).Value);   // ["carton#1",0,0,0,"box","LWH"]
+Console.WriteLine(PlacementId.Of("carton#1", 0, 0, 0, "box", "LWH"));   // the same text
+```
+
 ## Validating a result
 
 `ResultValidation.Validate(request, result)` is the reference validator every Packvium package
@@ -390,8 +575,8 @@ engine, recomputes units, geometry, support and load from first principles, and 
 issues it finds, each a `ResultIssue` with a `Code` and a `Detail` the same in every engine. An
 empty list means the result is valid. A result that is not the contract's shape is refused with
 `MalformedResultException`, whose `Kind` is `contract` or `shape`; a request whose boolean field
-holds anything but `true`, `false` or `null`, or whose `units` is not an object or names an
-unknown length unit, is a `contract` refusal naming the field.
+holds anything but `true`, `false` or `null`, or whose `units` is not an object, has a key
+other than `length` or names an unknown length unit, is a `contract` refusal naming the field.
 
 Support and load are judged as the engines enforce them. Once a support ratio applies, a raised
 item resting on at most half its base must have its base centroid inside the convex hull of
@@ -408,6 +593,13 @@ formulas. A stated `lower_bound` or gap that disagrees is `optimality_bound_mism
 `proven_optimal` without an attained bound is `unproven_optimality_claim`; `status: optimal` is
 accepted only for a complete result that attains the bound. A result that states no
 `lower_bound` makes no claim and stays valid.
+
+Every placement must carry the `placement_id` its own fields give, and no two may share one
+(`placement_id_mismatch`, `duplicate_placement_id`), so a result a 1.9 engine produced no
+longer validates: re-pack it. A result must echo the request's `currency` and state none the
+request did not declare (`currency_mismatch`). A floor placement on a pallet is judged on its
+overlap with the deck, a gusseted bag's girth on its flat width plus its gusset, and a reserving
+machine's larger box is accepted when the tight one would break the reserve.
 
 ```csharp
 using Packvium.Serialization;
@@ -508,7 +700,8 @@ JsonValue stored = OperationalArtifact.Parse(json);      // a stored artifact ex
 result's boxes; the artifact never invents one. Anything an artifact cannot carry throws
 `OperationalArtifactException`, whose `Code` is the one every engine reports: `invalid_request`,
 `invalid_result`, `invalid_plan_input`, `mixed_units`, `number_out_of_range`, `invalid_string`,
-`invalid_value`, `unknown_format` or `invalid_json`. An export refuses a document of another
+`invalid_value`, `unknown_format` or `invalid_json`. An integer past 2^53 - 1 in a printed field is
+`number_out_of_range` rather than clamped. An export refuses a document of another
 format by name, and a value with more than one spelling across languages (a boolean or a float
 in a printed field) instead of guessing.
 
@@ -544,6 +737,14 @@ var replanned = JsonApi.PackFromJson(revision.Require("request"));        // an 
 var issues = PlanRevision.VerifyChain(new JsonArray([root, revision]));   // empty for an intact chain
 string digest = PlanRevision.Digest(revision);                            // "sha256:..."
 ```
+
+A box that an approved plan already cut to measure cannot be cut again. When a revision locks or
+verifies an item in one, the derived request turns that box into a stock container named
+`<type>@<revision>#<instance>`, at the size, price and tare the approved artifact records, takes
+it from the machine's quantity and fixes the item inside it; new boxes are still cut to measure.
+That size comes from the artifact, so `PlanRevision.VerifyChain(revisions, artifacts)` needs it,
+and without it reports `artifact_required`. Events may quote a placement's `placement_id`, and
+a signed rotation is accepted wherever the item is a hull.
 
 `OperationalArtifact.ReplayLevel(result)` answers the replay promise an artifact of a result would
 make, `exact` or `not_guaranteed`, without building the artifact.
@@ -602,7 +803,10 @@ Console.WriteLine(outcome.Missing.Length);              // 1: the solve answered
 ```
 
 A lock is addressed the way the execution plan addresses a placement: container index, item
-type, orientation and position ticks, never an item id. It becomes an ordinary placement
+type, orientation and position ticks, never an item id. A lock read from a plan also carries the
+placement's `placement_id`, and whether it held is then checked by that id, so a re-solve that
+opens the same containers in another order still preserves it; a lock built without an id keeps
+the index rule. It becomes an ordinary placement
 constraint in the `ExtensionRegistry`, so the re-solve runs the same solvers and the same
 independent validator as any other: a lock can reserve its own slot, and cannot make the
 engine accept a placement it would otherwise refuse. Two kinds of failure are kept apart:
@@ -703,21 +907,21 @@ have failed you.
 | File | Run it with | What it shows |
 | --- | --- | --- |
 | [`Basic.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Basic.cs) | `-- basic` | The smallest useful call: items go in, placements come out. |
-| [`Objectives.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Objectives.cs) | `-- objectives` | Six of the seven objectives (all but `maximum_volume`), on loads where they choose differently, including the rate card that makes the heavier shipment the cheaper one. |
-| [`Constraints.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Constraints.cs) | `-- constraints` | Upright-only, floor-only, non-stackable, top-load limits and tags that keep two items apart, plus how to read why an item was refused. |
+| [`Objectives.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Objectives.cs) | `-- objectives` | Six of the seven objectives (all but `maximum_volume`), on loads where they choose differently, including the rate card that makes the heavier shipment the cheaper one, a rate card's `currency`, and the lower bound that proves the value left behind is the least possible. |
+| [`Constraints.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Constraints.cs) | `-- constraints` | Upright-only, floor-only, non-stackable, top-load limits and tags that keep two items apart, plus how to read why an item was refused, and a crate allowed past the pallet deck by `pallet_overhang_limit`. |
 | [`Units.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Units.cs) | `-- units` | Why there are no floats: fractional inches, exact ticks, and the one tick between a fit and a refusal. |
 | [`Serialization.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Serialization.cs) | `-- serialization` | The request as JSON, the result in full, and which mistakes are refused and which are ignored. |
-| [`Shapes.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Shapes.cs) | `-- shapes` | Items that do not fill their box: wedges sharing a crate as `convex_hull`, and a cushion that compresses until the crush limit refuses it. |
-| [`Nested.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Nested.cs) | `-- nested` | Units go into cartons and cartons go onto a pallet, in one call. |
+| [`Shapes.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Shapes.cs) | `-- shapes` | Items that do not fill their box: wedges sharing a crate as `convex_hull`, two copies of one wedge that need a signed rotation such as `-L-W+H`, a cushion that compresses until the crush limit refuses it, and a gusseted bag that holds a layer more than a flat one. |
+| [`Nested.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Nested.cs) | `-- nested` | Units go into cartons and cartons go onto a pallet, in one call, and `level_beam_width` letting the pallet pick a dearer carton set that packs better. |
 | [`Commerce.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Commerce.cs) | `-- commerce` | Rate a shipment, apply an eligibility rule and pin a catalog version. |
 | [`Extensions.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Extensions.cs) | `-- extensions` | A rule the request has no field for, a ranking of your own, and what you give up by writing them. |
 | [`Execution.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Execution.cs) | `-- execution` | A result turned into a work order: facts kept apart from screen text, a step order that is supplied or honestly absent, the same bytes in every engine, and an operator lock that is honoured, refused, or rejected as a contradiction. |
 | [`Intelligence.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Intelligence.cs) | `-- intelligence` | Prove a carton change is better before publishing it: two scenarios compared order by order, a proposal or an explicit refusal to make one, and a replay on history the proposal has never seen. |
 | [`Artifacts.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Artifacts.cs) | `-- artifacts` | Hand a result to a warehouse system with no engine: one document with the request and solver inside, a CSV to import, a work order to print, and a refusal of a format it does not know. |
-| [`Revisions.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Revisions.cs) | `-- revisions` | Replan a half-loaded job: a missing slab and a locked cube recorded against the approved plan, a replan that keeps the cube where it is, and an audit that notices an edited chain. |
+| [`Revisions.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Revisions.cs) | `-- revisions` | Replan a half-loaded job: a missing slab and a locked cube recorded against the approved plan, a replan that keeps the cube where it is, an audit that notices an edited chain, and a box already cut to measure (with a void-fill reserve) stocked for the replan. |
 | [`Rebalancing.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Rebalancing.cs) | `-- rebalancing` | Even out two pallets after packing: the moves made, the packing still valid, and a single pallet left as it is. |
 | [`Reproducibility.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Reproducibility.cs) | `-- reproducibility` | The same answer on every machine: a clock-limited search on four simulated hosts, an effort budget that answers alike on all of them, and how to read `termination`. |
-| [`FixedPlacements.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/FixedPlacements.cs) | `-- fixed_placements` | A trailer already partly loaded: packed around what is on board, the cost of a pallet left in the middle, and a record that cannot be true. |
+| [`FixedPlacements.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/FixedPlacements.cs) | `-- fixed_placements` | A trailer already partly loaded: packed around what is on board, the cost of a pallet left in the middle, a record that cannot be true, and a loaded pallet fixed by quoting its `placement_id`. |
 | [`Limits.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Limits.cs) | `-- limits` | A van and cargo bikes: obstacles, `max_items`, tag limits, container eligibility and `max_containers`, and what each refusal proves. |
 | [`Trucking.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Trucking.cs) | `-- trucking` | A van on a three-stop route within its axle ratings: the axle reactions, the unloading and loading orders, and what the driver can reach. |
 | [`Errors.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Errors.cs) | `-- errors` | A refused request turned into a useful answer, the way a web handler would: reason, pointer and message, items in place that cannot be there, and a short load that is not an error. |
@@ -748,18 +952,18 @@ The same input and seed always give the same result, on every machine and every 
 ## Guarantees
 
 The guarantees are the same as in every Packvium engine, and
-[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.9.0/docs/GUARANTEES.md)
+[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.10.0/docs/GUARANTEES.md)
 states them. Every release of this package is checked against the shared Packvium conformance
 corpus for that version, which lives outside this repository:
 
-- **Packing.** All 473 packing requests with a recorded answer give the reference engine's
-  result byte for byte in canonical form, the optimality bound and gap included, and all 12
+- **Packing.** All 486 packing requests with a recorded answer give the reference engine's
+  result byte for byte in canonical form, the optimality bound and gap included, and all 19
   requests that must be refused are refused with the expected message. Every case of the shared
-  objective-bound scene gives its bound.
-- **Everything built from a result.** The execution plan of every one of those 473 results,
-  all 494 operational-artifact cases (JSON, CSV and HTML, or the expected error code), all 102
+  objective-bound and nested-beam scenes gives its answer.
+- **Everything built from a result.** The execution plan of every one of those 486 results,
+  all 511 operational-artifact cases (JSON, CSV and HTML, or the expected error code), all 152
   plan-revision cases and all six operator-lock cases give the reference engine's bytes.
-- **Requests and commerce.** All 304 malformed requests are refused with the reference engine's
+- **Requests and commerce.** All 382 malformed requests are refused with the reference engine's
   code, reason, field and message, built as JSON and, wherever objects can hold them, as
   objects, and all 76 commerce cases give its answer.
 - **Warnings and reasons.** The 3 cases that pin the unsupported-placements warning and the 12
@@ -767,7 +971,8 @@ corpus for that version, which lives outside this repository:
 - **Result validation.** `ResultValidation.Validate` gives the reference validator's issues, or
   its refusal, on every case of the shared full result-validation suite. Every
   runner-up in `alternatives` is valid and equal to the reference engine's, and a request
-  respelled in other units gets the same answer in ticks.
+  respelled in other units gets the same answer in ticks. Every result numbers its containers
+  per type, as every engine does.
 
 In this repository, `dotnet test` runs the unit tests, the CLI tests and every example; the
 tests that need the conformance corpus skip and say why.
@@ -792,7 +997,7 @@ conformance corpus reaches:
 ## Versioning
 
 The package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and each
-version matches the Packvium release of the same number: 1.9.0 here passes the 1.9.0
+version matches the Packvium release of the same number: 1.10.0 here passes the 1.10.0
 conformance corpus. The request and result formats, status codes and the objective vector are
 frozen for all of 1.x. What changed in each release is in the
 [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md).

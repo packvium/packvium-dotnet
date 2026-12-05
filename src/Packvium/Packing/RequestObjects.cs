@@ -12,7 +12,7 @@ namespace Packvium.Packing;
 /// request; <see cref="Packer.Pack(IEnumerable{Item}, IEnumerable{Container}, IEnumerable{FixedPlacement})"/>
 /// takes objects, whose own constructors already refuse most of the same values but cannot know
 /// where in a request they will sit. This walks the objects in the JSON rules' order --
-/// configuration, items, item ids, containers, container ids, fixed placements -- so a value the
+/// currency, configuration, items, item ids, containers, container ids, fixed placements -- so a value the
 /// JSON path refuses is refused here with the same reason, RFC 6901 field and message. Only rules
 /// the JSON path also applies are checked, so a request that came through the JSON path is never
 /// refused here.
@@ -29,8 +29,12 @@ internal static class RequestObjects
 
     /// <summary>Refuses the request with its first violation, or returns.</summary>
     public static void Check(IReadOnlyList<Item> items, IReadOnlyList<Container> containers, PackingConfig config,
-        IReadOnlyList<FixedPlacement> fixedPlacements)
+        IReadOnlyList<FixedPlacement> fixedPlacements, string? currency = null)
     {
+        if (currency is not null)
+        {
+            RequestFieldRules.CurrencyText(currency, "/currency");
+        }
         CheckConfiguration(config);
         for (var index = 0; index < items.Count; index++)
         {
@@ -39,14 +43,37 @@ internal static class RequestObjects
         RequireUniqueIds(items.Select(item => item.Id), "items");
         for (var index = 0; index < containers.Count; index++)
         {
-            CheckContainer(containers[index], RequestPointer.Of("containers", index));
+            CheckContainer(containers[index], RequestPointer.Of("containers", index), currency);
         }
         RequireUniqueIds(containers.Select(container => container.Id), "containers");
+        CheckRoutesBesidePallets(items, containers);
         AdmissionCeiling.TotalWeightTicks(items.Select(item => (item.Weight.Ticks, (long)item.Quantity)),
             containers.Select(container => container.TareWeight.Ticks));
+        var hullTypes = items.Where(item => item.ShapeType == ShapeType.ConvexHull).Select(item => item.Id)
+            .ToHashSet(StringComparer.Ordinal);
         for (var index = 0; index < fixedPlacements.Count; index++)
         {
-            CheckFixedPlacement(fixedPlacements[index], index);
+            CheckFixedPlacement(fixedPlacements[index], index, hullTypes);
+        }
+    }
+
+    /// <summary>
+    /// A routed item beside a pallet that allows overhang: the JSON path refuses it as
+    /// <c>container.pallet_overhang_limit+item.stop_index</c>, this one at the first routed item.
+    /// </summary>
+    private static void CheckRoutesBesidePallets(IReadOnlyList<Item> items, IReadOnlyList<Container> containers)
+    {
+        if (!containers.Any(container => container.PalletOverhangLimit is not null))
+        {
+            return;
+        }
+        for (var index = 0; index < items.Count; index++)
+        {
+            if (items[index].StopIndex is not null)
+            {
+                throw new InvalidRequestException("not_allowed", RequestPointer.Of("items", index, "stop_index"),
+                    "cannot be combined with pallet_overhang_limit");
+            }
         }
     }
 
@@ -116,7 +143,7 @@ internal static class RequestObjects
         }
     }
 
-    private static void CheckContainer(Container container, string where)
+    private static void CheckContainer(Container container, string where, string? currency)
     {
         Optional(container.Quantity, where + RequestPointer.Of("quantity"), 1);
         AdmissionCeiling.BoxTicks(Triple.Of(container.InnerDimensions), where + RequestPointer.Of("inner_dimensions"));
@@ -134,7 +161,7 @@ internal static class RequestObjects
         }
         if (container.RateTable is { } table)
         {
-            CheckRateTable(table, where + RequestPointer.Of("rate_table"));
+            CheckRateTable(table, where + RequestPointer.Of("rate_table"), currency);
         }
         if (container.IsFlatBag)
         {
@@ -144,9 +171,17 @@ internal static class RequestObjects
         {
             CheckMadeToMeasure(container, machine, where);
         }
+        if (container.PalletOverhangLimit is { } overhang)
+        {
+            var field = where + RequestPointer.Of("pallet_overhang_limit");
+            AdmissionCeiling.LengthTicks(overhang.Length.Ticks, field + RequestPointer.Of("length"));
+            AdmissionCeiling.LengthTicks(overhang.Width.Ticks, field + RequestPointer.Of("width"));
+            RequestFieldRules.PalletFrame(Triple.Of(container.InnerDimensions), overhang.Length.Ticks,
+                overhang.Width.Ticks, field);
+        }
     }
 
-    private static void CheckRateTable(RateTable table, string where)
+    private static void CheckRateTable(RateTable table, string where, string? currency)
     {
         for (var index = 0; index < table.WeightBracketsG.Length; index++)
         {
@@ -158,6 +193,10 @@ internal static class RequestObjects
         }
         Integer(table.MinimumChargeMinor, where + RequestPointer.Of("minimum_charge_minor"), 0);
         Integer(table.FuelSurchargePermille, where + RequestPointer.Of("fuel_surcharge_permille"), 0);
+        if (table.Currency is { } code)
+        {
+            RequestFieldRules.RateTableCurrency(code, where + RequestPointer.Of("currency"), currency);
+        }
     }
 
     /// <summary>The fields a flat bag refuses, in the JSON rules' order; an empty list and a zero reserve change nothing.</summary>
@@ -176,6 +215,7 @@ internal static class RequestObjects
             ("outer_dimensions", container.OuterDimensions is not null),
             ("void_fill_reserve_ratio", container.VoidFillReserveRatio > 0),
             ("made_to_measure", container.MadeToMeasure is not null),
+            ("pallet_overhang_limit", container.PalletOverhangLimit is not null),
         ];
         if (exclusions.FirstOrDefault(field => field.Present) is { Name: { } name })
         {
@@ -213,7 +253,7 @@ internal static class RequestObjects
     /// refusal; whether the set can hold is the admission's to say. A point holds non-negative ticks,
     /// so its coordinates need no rule here.
     /// </summary>
-    private static void CheckFixedPlacement(FixedPlacement placement, int index)
+    private static void CheckFixedPlacement(FixedPlacement placement, int index, HashSet<string> hullTypes)
     {
         var where = $"fixed_placements[{index.ToString(CultureInfo.InvariantCulture)}]";
         var field = RequestPointer.Of("fixed_placements", index);
@@ -229,9 +269,16 @@ internal static class RequestObjects
         {
             throw Malformed($"{where}.orientation {Rotations.VocabularyRule}", field + RequestPointer.Of("orientation"));
         }
+        RequestFieldRules.FixedOrientation(placement.Rotation.Value(), hullTypes.Contains(placement.ItemId), where,
+            field + RequestPointer.Of("orientation"));
         if (placement.ContainerInstance is < 1 or > MaxExactMagnitude)
         {
             throw Malformed($"{where}.container_instance counts from 1", field + RequestPointer.Of("container_instance"));
+        }
+        if (placement.PlacementId is { } identifier)
+        {
+            RequestFieldRules.PlacementIdNames(identifier, placement.PackedContainerId, placement.Position,
+                placement.ItemId, placement.Rotation.Value(), where, field);
         }
     }
 

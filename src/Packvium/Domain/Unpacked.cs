@@ -56,8 +56,9 @@ public sealed class UnpackedItem(ItemInstance instance, string reason, Immutable
 public sealed class PackingRequest
 {
     public PackingRequest(IEnumerable<Item> items, IEnumerable<Container> containers,
-        IEnumerable<FixedPlacement>? fixedPlacements = null)
+        IEnumerable<FixedPlacement>? fixedPlacements = null, string? currency = null)
     {
+        Currency = currency;
         Items = [.. items];
         Containers = [.. containers];
         FixedPlacements = [.. fixedPlacements ?? []];
@@ -79,12 +80,22 @@ public sealed class PackingRequest
         }
     }
 
+    /// <summary>The 1.9 signature: a request that declares no currency.</summary>
+    public PackingRequest(IEnumerable<Item> items, IEnumerable<Container> containers,
+        IEnumerable<FixedPlacement>? fixedPlacements)
+        : this(items, containers, fixedPlacements, null)
+    {
+    }
+
     public ImmutableArray<Item> Items { get; }
 
     public ImmutableArray<Container> Containers { get; }
 
     /// <summary>Items the request already places, in the order it lists them.</summary>
     public ImmutableArray<FixedPlacement> FixedPlacements { get; }
+
+    /// <summary>Declared by the caller and echoed by the result; never priced, converted or ranked by.</summary>
+    public string? Currency { get; }
 
     public ImmutableArray<ItemInstance> Instances =>
         [.. Items.SelectMany(item => item.Instances())];

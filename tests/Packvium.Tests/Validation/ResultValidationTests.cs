@@ -36,8 +36,18 @@ public sealed class ResultValidationTests
         var result = JsonApi.PackFromJson(Request);
         var first = Placement(result, 0);
         var moved = WithPlacement(result, 1, placement => placement.With("position", first.Require("position")));
-        var issue = Assert.Single(ResultValidation.Validate(Request, moved));
-        Assert.Equal("collision: cube#1 with cube#2 in box#1", issue.ToString());
+        Assert.Equal(["collision: cube#1 with cube#2 in box#1",
+                "placement_id_mismatch: cube#2 in box#1: reported [\"box#1\",160000,0,0,\"cube\",\"LWH\"], expected [\"box#1\",0,0,0,\"cube\",\"LWH\"]"],
+            ResultValidation.Validate(Request, moved).Select(issue => issue.ToString()));
+    }
+
+    /// <summary>A result echoes the request's currency and states none the request did not declare.</summary>
+    [Fact]
+    public void ACurrencyTheRequestDidNotDeclareIsAMismatch()
+    {
+        var stated = ((JsonObject)JsonApi.PackFromJson(Request)).With("currency", new JsonString("EUR"));
+        var issue = Assert.Single(ResultValidation.Validate(Request, stated));
+        Assert.Equal("currency_mismatch: reported 'EUR', requested None", issue.ToString());
     }
 
     /// <summary>The audit's scene: B rests on exactly half its base at a ratio that rounds down to 500000 ppm.</summary>
@@ -107,13 +117,16 @@ public sealed class ResultValidationTests
         Assert.Contains(new ResultIssue("outside_container", "cube#1 in box#1"), issues);
     }
 
-    /// <summary>The reference reads a packed container's id only to name it in an issue.</summary>
+    /// <summary>
+    /// The reference reads a packed container's id to name it in an issue, and as the empty string
+    /// in the placement ids it expects, so ids naming the container no longer match.
+    /// </summary>
     [Fact]
     public void AContainerWithoutAnIdIsJudgedUntilAnIssueMustNameIt()
     {
         var result = JsonApi.PackFromJson(Request);
         var anonymous = WithContainer(result, container => new JsonObject(container.Members.Where(member => member.Key != "id")));
-        Assert.Empty(ResultValidation.Validate(Request, anonymous));
+        Assert.Equal(["placement_id_mismatch", "placement_id_mismatch"], ResultValidation.Validate(Request, anonymous).Select(issue => issue.Code));
         var moved = WithContainer(WithPlacement(result, 1, placement => placement.With("position", Placement(result, 0).Require("position"))),
             container => new JsonObject(container.Members.Where(member => member.Key != "id")));
         Assert.Equal(MalformedResultException.Shape, Assert.Throws<MalformedResultException>(() => ResultValidation.Validate(Request, moved)).Kind);
@@ -279,7 +292,7 @@ public sealed class ResultValidationTests
             () => Json.Text(Parse("1"), "x"),
             () => Exact.FloorDiv(1, 0),
             () => Geometry.Axes("XYZ"),
-            () => Geometry.RotateHull([], [0, 1, 2]),
+            () => Geometry.RotateHull([], "XYZ"),
             () => TickUnits.Length.PerUnit("furlong"),
             () => Json.Sorted([new JsonInteger(1), new JsonString("a")]),
         };
@@ -299,7 +312,7 @@ public sealed class ResultValidationTests
     [Fact]
     public void AHullRotatesWithoutMirroring() =>
         Assert.Equal([new TickVector(1, 0, 0), new TickVector(1, 2, 0), new TickVector(0, 0, 0)],
-            Geometry.RotateHull([new TickVector(0, 0, 0), new TickVector(2, 0, 0), new TickVector(0, 1, 0)], Geometry.Axes("WLH")));
+            Geometry.RotateHull([new TickVector(0, 0, 0), new TickVector(2, 0, 0), new TickVector(0, 1, 0)], "WLH"));
 
     [Fact]
     public void AHullVolumeIsExact()

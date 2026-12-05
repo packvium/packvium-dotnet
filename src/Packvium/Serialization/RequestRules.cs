@@ -10,7 +10,7 @@ namespace Packvium.Serialization;
 
 /// <summary>
 /// The request schema's rules over the raw JSON, before any model is built: the first violation wins, in the order every engine
-/// follows -- units, output, configuration, each item, item ids, each container, container ids -- and is refused with an
+/// follows -- units, output, currency, configuration, each item, item ids, each container, container ids -- and is refused with an
 /// <see cref="InvalidRequestException"/> naming its reason, pointer and fixed detail. Every schema
 /// <c>minimum</c> is a floor and no length or weight is negative. O(size of the request).
 /// </summary>
@@ -27,8 +27,6 @@ public static class RequestRules
     // The schema's closed vocabularies, each refused as not_allowed at its own pointer.
     private static readonly string[] SolverNames =
         ["grid", "extreme_points", "homogeneous_blocks", "layer", "maximal_spaces", "exact_small"];
-
-    private static readonly string[] RotationNames = ["LWH", "LHW", "WLH", "WHL", "HLW", "HWL"];
 
     private static readonly string[] LengthUnitCodes = [.. Units.Length.Codes];
 
@@ -62,6 +60,13 @@ public static class RequestRules
 
     private static readonly string[] Sides = ["length", "width", "height"];
 
+    private static readonly HashSet<string> UnitsFields = new(["length"], StringComparer.Ordinal);
+
+    /// <summary>The two axes <c>pallet_overhang_limit</c> requires, in the order they are checked.</summary>
+    private static readonly string[] PalletOverhangAxes = ["length", "width"];
+
+    private static readonly HashSet<string> PalletOverhangFields = new(PalletOverhangAxes, StringComparer.Ordinal);
+
     private static readonly string[] Axes = ["x", "y", "z"];
 
     /// <summary>The item fields the request schema types boolean, in schema order.</summary>
@@ -79,6 +84,11 @@ public static class RequestRules
         var request = RequireObject(data, string.Empty);
         var unit = CheckUnits(request.GetPresent("units"));
         CheckOutput(request.GetPresent("output"));
+        var currency = request.GetPresent("currency");
+        if (currency is not null)
+        {
+            CurrencyCode(currency, "/currency");
+        }
         CheckConfiguration(request.GetPresent("configuration"), unit);
         var items = RequiredList(request, "items", string.Empty);
         for (var index = 0; index < items.Items.Length; index++)
@@ -89,7 +99,7 @@ public static class RequestRules
         var containers = RequiredList(request, "containers", string.Empty);
         for (var index = 0; index < containers.Items.Length; index++)
         {
-            CheckContainer(containers.Items[index], JsonPointer.Of("containers", index), unit);
+            CheckContainer(containers.Items[index], JsonPointer.Of("containers", index), unit, (currency as JsonString)?.Value);
         }
         RequireUniqueIds(containers, "containers");
         TotalWeight(items, containers);
@@ -102,7 +112,10 @@ public static class RequestRules
         {
             return "mm";
         }
-        var length = RequireObject(raw, "/units").GetPresent("length");
+        var units = RequireObject(raw, "/units");
+        // {"length": "cm", "weight": "kg"} used to read every bare weight as grams.
+        KnownFields(units, "/units", UnitsFields);
+        var length = units.GetPresent("length");
         if (length is null)
         {
             return "mm";
@@ -176,12 +189,36 @@ public static class RequestRules
         OptionalRatio(item, "compression_ratio", where, null);
         Optional(item, "stacking_group", where, StackingGroupName);
         Optional(item, "accepts_stacking_groups", where, StackingGroupNames);
-        Optional(item, "allowed_rotations", where, (value, field) => EachOneOf(value, field, RotationNames));
+        Optional(item, "allowed_rotations", where, (value, field) => AllowedRotations(value, field, item));
         Optional(item, "ground_contact_rule", where, (value, field) => OneOf(value, field, GroundContactRuleNames));
         Optional(item, "shape_type", where, (value, field) => OneOf(value, field, ShapeTypeNames));
         foreach (var name in ItemBooleans)
         {
             Optional(item, name, where, Boolean);
+        }
+        if (item.GetPresent("allowed_rotations") is JsonArray listed
+            && !listed.Items.Any(code => item.GetPresent("keep_upright") is not JsonBool { Value: true }
+                                         || code is JsonString { Value: var text } && Rotations.TryParse(text, out var rotation)
+                                         && rotation.IsUpright()))
+        {
+            throw new InvalidRequestException("invalid_value", where + JsonPointer.Of("allowed_rotations"),
+                "must allow at least one rotation after keep_upright");
+        }
+    }
+
+    /// <summary>
+    /// Each code from the item's vocabulary: all 24 for a hull, the six legacy codes for anything
+    /// else, where a signed code is a rule broken rather than an unknown word. The shape is read as
+    /// written, so a shape no engine knows is not a hull. O(len(raw)).
+    /// </summary>
+    private static void AllowedRotations(JsonValue raw, string where, JsonObject item)
+    {
+        var hull = item.GetPresent("shape_type") is JsonString { Value: "convex_hull" };
+        var values = RequireList(raw, where);
+        for (var index = 0; index < values.Items.Length; index++)
+        {
+            RequestFieldRules.RefuseOrientation((values.Items[index] as JsonString)?.Value, hull, where + JsonPointer.Of(index),
+                (reason, field, detail) => new InvalidRequestException(reason, field, detail));
         }
     }
 
@@ -228,7 +265,7 @@ public static class RequestRules
         }
     }
 
-    private static void CheckContainer(JsonValue raw, string where, string unit)
+    private static void CheckContainer(JsonValue raw, string where, string unit, string? currency)
     {
         var container = RequireObject(raw, where);
         RequiredString(container, "id", where);
@@ -244,31 +281,58 @@ public static class RequestRules
         OptionalRatio(container, "void_fill_reserve_ratio", where, 1);
         Optional(container, "access_directions", where, AccessDirections);
         Optional(container, "tag_limits", where, TagLimits);
-        Optional(container, "rate_table", where, RateTable);
+        Optional(container, "rate_table", where, (value, field) => RateTable(value, field, currency));
         Optional(container, "obstacles", where, (value, field) => Obstacles(value, field, unit, inner));
-        Optional(container, "deformable_boundary", where, (value, field) => DeformableBoundary(container, value, field, where));
+        Optional(container, "deformable_boundary", where,
+            (value, field) => DeformableBoundary(container, value, field, where, unit));
         Optional(container, "made_to_measure", where, (value, field) => MadeToMeasureRules(container, value, field, where, unit));
+        Optional(container, "pallet_overhang_limit", where,
+            (value, field) => PalletOverhangLimit(container, value, field, unit));
+    }
+
+    /// <summary>Both axes, each a non-negative length, and a solving frame inside the admission ceiling. O(1).</summary>
+    private static void PalletOverhangLimit(JsonObject container, JsonValue raw, string field, string unit)
+    {
+        var limit = RequireObject(raw, field);
+        KnownFields(limit, field, PalletOverhangFields);
+        Span<long> overhang = stackalloc long[2];
+        for (var axis = 0; axis < 2; axis++)
+        {
+            overhang[axis] = Measure(Required(limit, PalletOverhangAxes[axis], field),
+                new Field(field, PalletOverhangAxes[axis]), Kind.Length, unit);
+        }
+        RequestFieldRules.PalletFrame(Ticks(container.Require("inner_dimensions"), unit), overhang[0], overhang[1], field);
     }
 
     /// <summary>Container fields a flat bag refuses, in reporting order.</summary>
     private static readonly string[] BagExclusions =
     [
         "obstacles", "axles", "access_directions", "max_stack_density", "outer_dimensions", "void_fill_reserve_ratio",
-        "made_to_measure",
+        "made_to_measure", "pallet_overhang_limit",
     ];
 
     private static readonly HashSet<string> DeformableBoundaryFields = new(["kind"], StringComparer.Ordinal);
+
+    private static readonly HashSet<string> GussetedBagFields = new(["kind", "side_gusset_depth"], StringComparer.Ordinal);
 
     /// <summary>Every key the request schema's <c>made_to_measure</c> declares; it sets <c>additionalProperties: false</c>.</summary>
     private static readonly HashSet<string> MadeToMeasureFields = new(
         ["cost_per_square_metre_minor", "increment", "minimum", "outer_allowance", "tare_per_square_metre"],
         StringComparer.Ordinal);
 
-    private static void DeformableBoundary(JsonObject container, JsonValue raw, string field, string where)
+    /// <summary>The boundary object top to bottom -- kind, unknown keys, the gusset -- then the container fields a bag refuses. O(1).</summary>
+    private static void DeformableBoundary(JsonObject container, JsonValue raw, string field, string where, string unit)
     {
         var boundary = RequireObject(raw, field);
-        OneOf(Required(boundary, "kind", field), field + JsonPointer.Of("kind"), FlatBag.Kinds);
-        KnownFields(boundary, field, DeformableBoundaryFields);
+        var kind = Required(boundary, "kind", field);
+        OneOf(kind, field + JsonPointer.Of("kind"), FlatBag.Kinds);
+        var gusseted = kind is JsonString { Value: FlatBag.GussetedBag };
+        KnownFields(boundary, field, gusseted ? GussetedBagFields : DeformableBoundaryFields);
+        if (gusseted)
+        {
+            SideGussetDepth(container, Required(boundary, "side_gusset_depth", field),
+                field + JsonPointer.Of("side_gusset_depth"), unit);
+        }
         foreach (var name in BagExclusions)
         {
             if (SetBesideABag(name, container.GetPresent(name)))
@@ -276,6 +340,20 @@ public static class RequestRules
                 throw new InvalidRequestException("not_allowed", where + JsonPointer.Of(name),
                     "cannot be combined with deformable_boundary");
             }
+        }
+    }
+
+    /// <summary>A length, positive once read in ticks, and no deeper than the bag's inner width. O(1).</summary>
+    private static void SideGussetDepth(JsonObject container, JsonValue value, string field, string unit)
+    {
+        var depth = Measure(value, field, Kind.Length, unit);
+        if (depth == 0)
+        {
+            throw new InvalidRequestException("invalid_value", field, "must be positive");
+        }
+        if (depth > Ticks(container.Require("inner_dimensions"), unit)[1])
+        {
+            throw new InvalidRequestException("invalid_value", field, "exceeds inner_dimensions width");
         }
     }
 
@@ -427,7 +505,7 @@ public static class RequestRules
         }
     }
 
-    private static void RateTable(JsonValue raw, string where)
+    private static void RateTable(JsonValue raw, string where, string? currency)
     {
         var table = RequireObject(raw, where);
         foreach (var (name, minimum) in (ReadOnlySpan<(string, int)>)[("weight_brackets_g", 1), ("prices_minor", 0)])
@@ -444,6 +522,23 @@ public static class RequestRules
         }
         OptionalInteger(table, "minimum_charge_minor", where, 0);
         OptionalInteger(table, "fuel_surcharge_permille", where, 0);
+        Optional(table, "currency", where, (value, field) => RateTableCurrency(value, field, currency));
+    }
+
+    /// <summary>A three-letter ISO 4217 shape, never checked against a code list: the engines only echo it. O(1).</summary>
+    private static void CurrencyCode(JsonValue value, string field)
+    {
+        if (value is not JsonString { Value: var text })
+        {
+            throw new InvalidRequestException("wrong_type", field, "must be a string");
+        }
+        RequestFieldRules.CurrencyText(text, field);
+    }
+
+    private static void RateTableCurrency(JsonValue value, string field, string? currency)
+    {
+        CurrencyCode(value, field);
+        RequestFieldRules.RateTableCurrency(((JsonString)value).Value, field, currency);
     }
 
     private static void Obstacles(JsonValue raw, string where, string unit, Triple inner)

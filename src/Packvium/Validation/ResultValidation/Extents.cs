@@ -60,7 +60,38 @@ internal static class Extents
         {
             return false;
         }
-        return !container.FlatBag || (size[0] + size[2] <= container.Inner[0] && size[1] + size[2] <= container.Inner[1]);
+        return !container.FlatBag
+               || (size[0] + size[2] <= container.Inner[0] && size[1] + size[2] <= container.Inner[1] + container.SideGusset);
+    }
+
+    /// <summary>The deck grown by the overhang the placements use past each of its edges. O(placements).</summary>
+    public static (BigInteger Length, BigInteger Width) PalletFootprint(JsonValue packed, DeckSpec deck, BigInteger clearance)
+    {
+        var envelopes = Json.Items(Json.At(packed, "placements"), "placements").Select(placement => Envelope(placement, clearance)).ToList();
+        var lowX = envelopes.Select(box => box.X).Append(deck.X).Min();
+        var lowY = envelopes.Select(box => box.Y).Append(deck.Y).Min();
+        var highX = envelopes.Select(box => box.X2).Append(deck.X2).Max();
+        var highY = envelopes.Select(box => box.Y2).Append(deck.Y2).Max();
+        return (highX - lowX, highY - lowY);
+    }
+
+    /// <summary>
+    /// What a carrier measures: a bag's package; a pallet's declared footprint or its grown deck,
+    /// the larger per axis; else the declared outer, else inner size. O(placements).
+    /// </summary>
+    public static ImmutableArray<BigInteger> BilledSize(JsonValue packed, ContainerSpec spec, BigInteger clearance)
+    {
+        if (spec.FlatBag)
+        {
+            return AchievedExtent(packed, clearance);
+        }
+        if (spec.Deck is not { } deck)
+        {
+            return spec.Outer ?? spec.Inner;
+        }
+        var (length, width) = PalletFootprint(packed, deck, clearance);
+        var declared = spec.Outer ?? [deck.Length, deck.Width, spec.Inner[2]];
+        return [BigInteger.Max(declared[0], length), BigInteger.Max(declared[1], width), declared[2]];
     }
 
     /// <summary>
@@ -79,6 +110,11 @@ internal static class Extents
             return;
         }
         var extent = AchievedExtent(packed, clearance);
+        if (spec.Deck is { } deck)
+        {
+            var (length, width) = PalletFootprint(packed, deck, clearance);
+            extent = [length, width, extent[2]];
+        }
         var stated = reported is JsonObject
             ? Sides.Select(side => Json.Get(Json.Get(reported, side, Json.EmptyObject), "ticks")).ToImmutableArray()
             : (ImmutableArray<JsonValue>?)null;
@@ -88,10 +124,11 @@ internal static class Extents
                 $"{PackedId(packed)}: reported {PyFormat.OptionalTuple(stated)}, computed {PyFormat.IntTuple(extent)}"));
         }
         var (girthA, girthB) = (extent[0] + extent[2], extent[1] + extent[2]);
-        if (spec.FlatBag && (girthA > spec.Inner[0] || girthB > spec.Inner[1]))
+        if (spec.FlatBag && (girthA > spec.Inner[0] || girthB > spec.Inner[1] + spec.SideGusset))
         {
+            var gusset = spec.SideGusset.IsZero ? string.Empty : $", side gusset {spec.SideGusset}";
             issues.Add(Issues.Of("bag_girth_exceeded",
-                $"{PackedId(packed)}: a + c = {girthA}, b + c = {girthB}, flat size {spec.Inner[0]} x {spec.Inner[1]}"));
+                $"{PackedId(packed)}: a + c = {girthA}, b + c = {girthB}, flat size {spec.Inner[0]} x {spec.Inner[1]}{gusset}"));
         }
     }
 

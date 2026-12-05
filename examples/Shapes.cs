@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using Packvium.Domain;
 using Packvium.Serialization;
 
 namespace Packvium.Examples;
@@ -15,6 +16,8 @@ namespace Packvium.Examples;
 /// exact integer separating-axis test on the vertices. <c>compressible</c> says how much of
 /// its height an item may give up under the load above it, and where it is crushed instead.
 /// Both are opt-in, and refused rather than approximated wherever an engine cannot honour them.
+/// The last section is a container rather than an item: a bag whose sides fold out
+/// (<c>gusseted_bag</c>) holds a thicker load than a flat one of the same width.
 /// </summary>
 public static class Shapes
 {
@@ -42,7 +45,45 @@ public static class Shapes
         Console.WriteLine("\ncompressible -- a cushion that yields to the load above it");
         Load("brick 101 kg", 101);
         Load("brick 102 kg", 102);
+
+        // Two copies of the same wedge meet along the diagonal only if the second is turned
+        // half a revolution about the vertical axis: the signed rotation -L-W+H, which no
+        // permutation of the axes reaches. A convex_hull item may list all 24 proper rotations;
+        // the six legacy codes stay the default, and a signed code on anything but a hull is
+        // refused.
+        Console.WriteLine("\nconvex_hull -- two copies of one wedge");
+        var everyRotation = "[" + string.Join(", ", Rotations.Every.Select(rotation => $"\"{rotation.Value()}\"")) + "]";
+        Summarise("six rotations", TwoCopies(null));
+        Summarise("all 24 rotations", TwoCopies(everyRotation));
+        Console.WriteLine($"  {"orientations used",-22} {Orientations(TwoCopies(everyRotation))}");
+
+        // A flat bag's rule is b + c <= W: the load's width plus its thickness within the flat
+        // width. A gusseted bag folds side_gusset_depth of extra material into its sides, so the
+        // rule reads b + c <= W + G. The books are 100 mm wide and 20 mm thick in a 150 mm pouch:
+        // flat, it holds 50 mm of thickness, two books; a 25 mm gusset holds 75 mm, three.
+        Console.WriteLine("\ndeformable_boundary -- one pouch, flat and gusseted");
+        Summarise("flat_bag", Pouch("{\"kind\": \"flat_bag\"}"));
+        Summarise("gusseted_bag, 25 mm", Pouch("{\"kind\": \"gusseted_bag\", \"side_gusset_depth\": \"25\"}"));
     }
+
+    private static string TwoCopies(string? rotations) => Request(
+        "[" + Wedge("wedge", LowerWedge, quantity: 2, rotations) + "]", Crate("100", "100", "100"));
+
+    private static string Orientations(string request)
+    {
+        var result = JsonApi.PackFromJson(JsonReader.Parse(request));
+        return string.Join(", ", ((JsonArray)result.Require("containers")).Items.Cast<JsonObject>()
+            .SelectMany(container => ((JsonArray)container.Require("placements")).Items.Cast<JsonObject>())
+            .Select(placement => ((JsonString)placement.Require("orientation")).Value));
+    }
+
+    private static string Pouch(string boundary) => Request(
+        """
+        [{"id": "book", "quantity": 4, "weight": "300 g", "allowed_rotations": ["LWH"],
+          "dimensions": {"length": "200", "width": "100", "height": "20"}}]
+        """,
+        """[{"id": "pouch", "quantity": 1, "deformable_boundary": """ + boundary
+        + """, "inner_dimensions": {"length": "300", "width": "150", "height": "100"}}]""");
 
     private static void Summarise(string label, string request)
     {
@@ -69,9 +110,11 @@ public static class Shapes
 
     private const string Cube = "{\"length\": \"100\", \"width\": \"100\", \"height\": \"100\"}";
 
-    private static string Wedge(string id, string? vertices) =>
-        "{\"id\": \"" + id + "\", \"quantity\": 1, \"dimensions\": " + Cube + ", \"weight\": {\"value\": \"1\", \"unit\": \"kg\"}"
-        + (vertices is null ? "" : ", \"shape_type\": \"convex_hull\", \"hull_vertices\": " + vertices) + "}";
+    private static string Wedge(string id, string? vertices, int quantity = 1, string? rotations = null) =>
+        "{\"id\": \"" + id + "\", \"quantity\": " + quantity + ", \"dimensions\": " + Cube
+        + ", \"weight\": {\"value\": \"1\", \"unit\": \"kg\"}"
+        + (vertices is null ? "" : ", \"shape_type\": \"convex_hull\", \"hull_vertices\": " + vertices)
+        + (rotations is null ? "" : ", \"allowed_rotations\": " + rotations) + "}";
 
     private static string Crate(string length, string width, string height) =>
         "[{\"id\": \"crate\", \"inner_dimensions\": {\"length\": \"" + length + "\", \"width\": \"" + width

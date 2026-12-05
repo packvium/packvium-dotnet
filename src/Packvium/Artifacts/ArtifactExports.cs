@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using Packvium.Serialization;
 
@@ -201,7 +202,7 @@ public static class ArtifactExports
     {
         null or JsonNull => string.Empty,
         JsonString text => text.Value,
-        JsonInteger integer => integer.Value.ToString(CultureInfo.InvariantCulture),
+        JsonInteger integer => Exact(integer.Value),
         _ => throw new OperationalArtifactException("invalid_value",
             $"a {PythonCoercion.TypeName(value)} has no single rendering in a work order"),
     };
@@ -211,8 +212,14 @@ public static class ArtifactExports
     /// <c>0.5 + 1</c> would print <c>1.5</c> in one engine and be refused in another.
     /// </summary>
     private static string Ordinal(JsonValue index) => index is JsonInteger integer
-        ? (integer.Value + 1).ToString(CultureInfo.InvariantCulture)
+        ? Exact(integer.Value + 1)
         : throw new OperationalArtifactException("invalid_value", "a container index is not an integer");
+
+    /// <summary>An integer in decimal; past 2^53 - 1 JavaScript has already rounded it, so its decimal would differ.</summary>
+    private static string Exact(BigInteger value) => BigInteger.Abs(value) <= CanonicalJsonWriter.MaxExactMagnitude
+        ? value.ToString(CultureInfo.InvariantCulture)
+        : throw new OperationalArtifactException("number_out_of_range",
+            $"{value.ToString(CultureInfo.InvariantCulture)} is beyond what every engine holds exactly");
 
     private static string Escape(JsonValue? value) => new StringBuilder(Text(value))
         .Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;").Replace("'", "&#39;")

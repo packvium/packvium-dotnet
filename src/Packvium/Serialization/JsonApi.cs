@@ -23,7 +23,7 @@ public static class JsonApi
         var call = RequestReader.Read(request);
         var supplied = extensions ?? new ExtensionRegistry();
         var registry = supplied with { PlacementConstraints = [.. call.PlacementConstraints, .. supplied.PlacementConstraints] };
-        var result = new Packer(call.Configuration, registry).Pack(call.Items, call.Containers, call.FixedPlacements)
+        var result = new Packer(call.Configuration, registry).Pack(call.Items, call.Containers, call.FixedPlacements, call.Currency)
             .WithCatalogVersionsUsed(call.CatalogVersionsUsed.Cast<object>());
         return ResultWriter.Write(result, call.OutputLengthUnit, call.OutputWeightUnit);
     }

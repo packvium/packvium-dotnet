@@ -149,7 +149,6 @@ public sealed class MadeToMeasureTests
 
     [Theory]
     [InlineData("axles", """[{"position": "20"}, {"position": "180"}]""", "container.made_to_measure+axles")]
-    [InlineData("void_fill_reserve_ratio", "0.1", "container.made_to_measure+void_fill_reserve_ratio")]
     public void ACombinationWithNoMeaningForACutBoxIsUnsupported(string field, string value, string named)
     {
         var request = """

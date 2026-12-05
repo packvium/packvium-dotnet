@@ -36,6 +36,7 @@ internal static class Validator
         var lattice = new RequestContext(items, containers, clearance, []);
         var validated = Lattice.Materialize(coordinatesRequired, result, lattice, issues);
         Accounting.CheckStructure(validated, issues);
+        Accounting.CheckCurrency(request, validated, issues);
         Facts.CheckAlgorithmMetrics(validated, issues);
         Facts.CheckEffortBudget(request, validated, issues);
         Facts.CheckResultFacts(validated, issues);
@@ -47,6 +48,7 @@ internal static class Validator
         CheckContainerCounts(validated, configuration, containers, issues);
 
         RequestRules.CheckFixedPlacements(request, validated, unit, issues);
+        PlacementIds.Check(result, issues);
         RequestRules.CheckGroups(request, validated, issues);
         RequestRules.CheckSolverSelection(request, validated, issues);
         var score = ObjectiveCheck.Check(request, validated, context, fabricated, issues);

@@ -14,18 +14,23 @@ namespace Packvium.Serialization;
 /// </summary>
 public static class FixedPlacementShapes
 {
+    /// <summary>The six unsigned orientation codes, the only ones a box may be fixed in.</summary>
     public static readonly ImmutableArray<string> Orientations = ["LWH", "LHW", "WLH", "WHL", "HLW", "HWL"];
-
 
     private static readonly string[] RequiredFields = ["item_type", "container_type", "orientation"];
 
-    private static readonly string[] Fields = [.. RequiredFields, "container_instance", "position"];
+    private static readonly string[] Fields = [.. RequiredFields, "container_instance", "position", "placement_id"];
 
     private static readonly string[] Axes = ["x", "y", "z"];
 
-    /// <summary>The entries, each checked, then read into domain placements in request order.</summary>
-    public static ImmutableArray<FixedPlacement> Read(JsonValue? raw, string unit)
+    /// <summary>
+    /// The entries, each checked, then read into domain placements in request order.
+    /// <paramref name="hullTypes"/> names the item types that are hulls, the only ones a signed
+    /// orientation may fix.
+    /// </summary>
+    public static ImmutableArray<FixedPlacement> Read(JsonValue? raw, string unit, IReadOnlySet<string>? hullTypes = null)
     {
+        hullTypes ??= new HashSet<string>();
         if (raw is null or JsonNull)
         {
             return [];
@@ -36,9 +41,44 @@ public static class FixedPlacementShapes
         }
         for (var index = 0; index < entries.Items.Length; index++)
         {
-            RequireEntryShape(entries.Items[index], $"fixed_placements[{index}]", JsonPointer.Of("fixed_placements", index), unit);
+            RequireEntryShape(entries.Items[index], $"fixed_placements[{index}]", JsonPointer.Of("fixed_placements", index), unit,
+                hullTypes);
         }
         return [.. entries.Items.Cast<JsonObject>().Select(entry => ReadEntry(entry, unit))];
+    }
+
+    /// <summary>The 1.9 signature: no item type is a hull.</summary>
+    public static ImmutableArray<FixedPlacement> Read(JsonValue? raw, string unit) => Read(raw, unit, null);
+
+    /// <summary>
+    /// The ids of the requested item types that are <c>convex_hull</c>, read from JSON items as
+    /// written; anything that is not an item object names no hull. O(items).
+    /// </summary>
+    public static IReadOnlySet<string> HullItemTypes(JsonValue? items) =>
+        items is JsonArray list
+            ? list.Items.OfType<JsonObject>()
+                .Where(item => item.Get("shape_type") is JsonString { Value: "convex_hull" } && item.Get("id") is JsonString)
+                .Select(item => ((JsonString)item.Require("id")).Value)
+                .ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// A fixed placement's optional <c>placement_id</c> restates the id its result placement will
+    /// carry; null is absent, a non-string is <c>malformed</c> and a string naming another placement
+    /// <c>invalid_value</c>. O(1).
+    /// </summary>
+    private static void RequirePlacementId(JsonValue? value, string containerId, Point position, string itemType,
+        string orientation, string where, string field)
+    {
+        if (value is null or JsonNull)
+        {
+            return;
+        }
+        if (value is not JsonString { Value: var identifier })
+        {
+            throw Malformed($"{where}.placement_id is a string", field + "/placement_id");
+        }
+        RequestFieldRules.PlacementIdNames(identifier, containerId, position, itemType, orientation, where, field);
     }
 
     /// <summary>
@@ -73,7 +113,8 @@ public static class FixedPlacementShapes
 
     private static FixedPlacementException Malformed(string detail, string field) => new(detail, "malformed", field);
 
-    private static void RequireEntryShape(JsonValue raw, string where, string field, string unit)
+    private static void RequireEntryShape(JsonValue raw, string where, string field, string unit,
+        IReadOnlySet<string> hullTypes)
     {
         if (raw is not JsonObject entry)
         {
@@ -96,11 +137,10 @@ public static class FixedPlacementShapes
                 throw Malformed($"{where}.{name} is a non-empty string", field + JsonPointer.Of(name));
             }
         }
-        if (entry.Require("orientation") is not JsonString { Value: var orientation } || !Orientations.Contains(orientation))
-        {
-            throw Malformed($"{where}.orientation {Rotations.VocabularyRule}", field + "/orientation");
-        }
-        if (JsonValues.WholeNumber(entry.Get("container_instance") ?? new JsonInteger(1)) is not >= 1)
+        var itemType = ((JsonString)entry.Require("item_type")).Value;
+        RequestFieldRules.FixedOrientation((entry.Require("orientation") as JsonString)?.Value, hullTypes.Contains(itemType),
+            where, field + "/orientation");
+        if (JsonValues.WholeNumber(entry.Get("container_instance") ?? new JsonInteger(1)) is not (>= 1 and var instance))
         {
             throw Malformed($"{where}.container_instance counts from 1", field + "/container_instance");
         }
@@ -114,6 +154,10 @@ public static class FixedPlacementShapes
                 RequireCoordinate(coordinate, $"{where}.position.{axis}", $"{field}/position/{axis}", unit);
             }
         }
+        long Ticks(string axis) => Measures.Length(point.Get(axis) ?? new JsonInteger(0), unit).Ticks;
+        RequirePlacementId(entry.Get("placement_id"), $"{((JsonString)entry.Require("container_type")).Value}#{instance}",
+            new Point(Ticks("x"), Ticks("y"), Ticks("z")), itemType, ((JsonString)entry.Require("orientation")).Value,
+            where, field);
     }
 
     private static void RequireCoordinate(JsonValue value, string where, string field, string unit)
@@ -140,6 +184,7 @@ public static class FixedPlacementShapes
             ((JsonString)entry.Require("container_type")).Value,
             new Point(Axis("x"), Axis("y"), Axis("z")),
             Rotations.Parse(((JsonString)entry.Require("orientation")).Value),
-            JsonValues.WholeNumber(entry.Get("container_instance") ?? new JsonInteger(1))!.Value);
+            JsonValues.WholeNumber(entry.Get("container_instance") ?? new JsonInteger(1))!.Value,
+            entry.Get("placement_id") is JsonString identifier ? identifier.Value : null);
     }
 }

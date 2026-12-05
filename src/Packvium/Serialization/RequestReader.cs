@@ -18,7 +18,34 @@ public sealed record PackingCall(
     ImmutableArray<FixedPlacement> FixedPlacements,
     ImmutableArray<JsonObject> CatalogVersionsUsed,
     string OutputLengthUnit,
-    string OutputWeightUnit);
+    string OutputWeightUnit,
+    string? Currency = null)
+{
+    /// <summary>The 1.9 signature: a call that declares no currency.</summary>
+    public PackingCall(PackingConfig Configuration, ImmutableArray<IPlacementConstraint> PlacementConstraints,
+        ImmutableArray<Item> Items, ImmutableArray<Container> Containers, ImmutableArray<FixedPlacement> FixedPlacements,
+        ImmutableArray<JsonObject> CatalogVersionsUsed, string OutputLengthUnit, string OutputWeightUnit)
+        : this(Configuration, PlacementConstraints, Items, Containers, FixedPlacements, CatalogVersionsUsed,
+            OutputLengthUnit, OutputWeightUnit, null)
+    {
+    }
+
+    /// <summary>The 1.9 deconstruction, the eight fields before <see cref="Currency"/>.</summary>
+    public void Deconstruct(out PackingConfig Configuration, out ImmutableArray<IPlacementConstraint> PlacementConstraints,
+        out ImmutableArray<Item> Items, out ImmutableArray<Container> Containers,
+        out ImmutableArray<FixedPlacement> FixedPlacements, out ImmutableArray<JsonObject> CatalogVersionsUsed,
+        out string OutputLengthUnit, out string OutputWeightUnit)
+    {
+        Configuration = this.Configuration;
+        PlacementConstraints = this.PlacementConstraints;
+        Items = this.Items;
+        Containers = this.Containers;
+        FixedPlacements = this.FixedPlacements;
+        CatalogVersionsUsed = this.CatalogVersionsUsed;
+        OutputLengthUnit = this.OutputLengthUnit;
+        OutputWeightUnit = this.OutputWeightUnit;
+    }
+}
 
 /// <summary>
 /// The JSON adapter, up to the point it hands domain objects to the packer. It reads every
@@ -80,11 +107,13 @@ public static class RequestReader
             .Select(raw => ReadItem(PythonCoercion.Object(raw), unit)).ToImmutableArray();
         var containers = PythonCoercion.Iterate(data.Require("containers"))
             .Select(raw => ReadContainer(PythonCoercion.Object(raw), unit)).ToImmutableArray();
-        var fixedPlacements = FixedPlacementShapes.Read(data.Get("fixed_placements"), unit);
+        var fixedPlacements = FixedPlacementShapes.Read(data.Get("fixed_placements"), unit,
+            FixedPlacementShapes.HullItemTypes(data.Get("items")));
         var output = PythonCoercion.Object(data.Get("output") ?? Empty);
         return new PackingCall(configuration, policy.Constraints(), items, containers, fixedPlacements, references,
             output.GetPresent("length_unit") is { } lengthUnit ? PythonCoercion.Str(lengthUnit) : Units.Length.OutputCode(unit),
-            output.GetPresent("weight_unit") is { } weightUnit ? PythonCoercion.Str(weightUnit) : "g");
+            output.GetPresent("weight_unit") is { } weightUnit ? PythonCoercion.Str(weightUnit) : "g",
+            (data.GetPresent("currency") as JsonString)?.Value);
     }
 
     /// <summary>
@@ -281,8 +310,18 @@ public static class RequestReader
                 : null,
             madeToMeasure: raw.GetPresent("made_to_measure") is { } machine
                 ? ReadMadeToMeasure(PythonCoercion.Object(machine), unit)
+                : null,
+            palletOverhangLimit: raw.GetPresent("pallet_overhang_limit") is { } limit
+                ? ReadOverhangLimit(PythonCoercion.Object(limit), unit)
+                : null,
+            sideGussetDepth: raw.GetPresent("deformable_boundary") is JsonObject bag
+                             && bag.GetPresent("side_gusset_depth") is { } depth
+                ? Measures.Length(depth, unit)
                 : null);
     }
+
+    private static OverhangLimit ReadOverhangLimit(JsonObject raw, string unit) =>
+        new(Measures.Length(raw.Require("length"), unit), Measures.Length(raw.Require("width"), unit));
 
     /// <summary>A <c>made_to_measure</c> block: an absent or null axis triple reads as zero, an absent price as none.</summary>
     private static MadeToMeasure ReadMadeToMeasure(JsonObject raw, string unit)
@@ -308,7 +347,8 @@ public static class RequestReader
         PythonCoercion.Iterate(raw.Require("weight_brackets_g")).Select(PythonCoercion.Int),
         PythonCoercion.Iterate(raw.Require("prices_minor")).Select(PythonCoercion.Int),
         PythonCoercion.Int(raw.Get("minimum_charge_minor") ?? new JsonInteger(0)),
-        PythonCoercion.Int(raw.Get("fuel_surcharge_permille") ?? new JsonInteger(0)));
+        PythonCoercion.Int(raw.Get("fuel_surcharge_permille") ?? new JsonInteger(0)),
+        raw.GetPresent("currency") is JsonString currency ? currency.Value : null);
 
     private static (Axle Front, Axle Rear) ReadAxles(JsonValue raw, string unit)
     {

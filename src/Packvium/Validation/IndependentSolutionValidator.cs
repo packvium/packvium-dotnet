@@ -72,7 +72,32 @@ public static class IndependentSolutionValidator
     private static bool BagAdmits(PackedContainer packed)
     {
         var extent = FlatBag.ExtentOf(packed.Placements.Select(placement => placement.EnvelopeBox));
-        return FlatBag.GirthAdmits(packed.Container.InnerDimensions, extent.Length, extent.Width, extent.Height);
+        return FlatBag.GirthAdmits(packed.Container.InnerDimensions, extent.Length, extent.Width, extent.Height,
+            packed.Container.SideGussetTicks);
+    }
+
+    /// <summary>
+    /// A box larger than the tight cut is admitted when the tight box breaks the void-fill reserve
+    /// and the larger one is on the machine grid within the maximum; whether it keeps the reserve is
+    /// checked with every other container's reserve. O(1) beside the used volume.
+    /// </summary>
+    private static bool ReserveCut(PackedContainer packed, Container tight, Triple maximum)
+    {
+        if (tight.MadeToMeasure is not { } spec || !(tight.VoidFillReserveRatio > 0))
+        {
+            return false;
+        }
+        var cut = Triple.Of(packed.Container.InnerDimensions);
+        var low = Triple.Of(tight.InnerDimensions);
+        for (var axis = 0; axis < 3; axis++)
+        {
+            if (cut[axis] < low[axis] || cut[axis] > maximum[axis]
+                || (cut[axis] - spec.Minimum[axis]) % spec.Increment[axis] != 0)
+            {
+                return false;
+            }
+        }
+        return packed.UsedVolume > SupportRatio.UsableVolume(tight);
     }
 
     /// <summary>
@@ -96,6 +121,11 @@ public static class IndependentSolutionValidator
                 continue;
             }
             var expected = machine.Fabricate(Triple.Of(achieved));
+            if (packed.Container.InnerDimensions != expected.InnerDimensions
+                && ReserveCut(packed, expected, Triple.Of(machine.InnerDimensions)))
+            {
+                expected = machine.Fabricate(Triple.Of(packed.Container.InnerDimensions));
+            }
             var actual = packed.Container;
             (string Code, bool Same)[] checks =
             [

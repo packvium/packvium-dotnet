@@ -109,9 +109,10 @@ public static class Serialization
 
         // A field the schema reserves but this engine has not implemented yet is refused by
         // name, so a request written for a newer engine fails loudly instead of being
-        // half-honoured.
-        var ahead = Request.Replace("\"cost_minor\": 180,", "\"cost_minor\": 180, \"pallet_overhang_limit\": {\"length\": \"50\", \"width\": \"50\"},",
-            StringComparison.Ordinal);
+        // half-honoured. The list is empty while the engine is caught up; a combination of
+        // implemented fields that has no defined meaning is refused the same way.
+        var ahead = Request.Replace("\"cost_minor\": 180,", "\"cost_minor\": 180, \"pallet_overhang_limit\": {\"length\": \"50\", \"width\": \"50\"}, "
+            + "\"axles\": [{\"position\": \"0\"}, {\"position\": \"100\"}],", StringComparison.Ordinal);
         try
         {
             JsonApi.PackFromJson(JsonReader.Parse(ahead));

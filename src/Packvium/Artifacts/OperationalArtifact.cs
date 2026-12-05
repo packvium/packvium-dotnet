@@ -30,7 +30,7 @@ public static class OperationalArtifact
     /// engine's own name is deliberately not recorded: correct builders naming themselves would
     /// emit different documents.
     /// </summary>
-    public const string SuiteVersion = "1.9.0";
+    public const string SuiteVersion = "1.10.0";
 
     /// <summary>The deterministic part of <c>result.algorithm</c>; <c>duration_ms</c> is wall-clock time and never enters.</summary>
     public static ImmutableArray<string> SolverFields { get; } =
@@ -66,7 +66,7 @@ public static class OperationalArtifact
         JsonObject plan;
         try
         {
-            plan = ExecutionPlan.Build(requestObject, resultObject, loadingOrders);
+            plan = ExecutionPlan.Build(requestObject, WithoutPlacementIds(resultObject), loadingOrders);
         }
         catch (ExecutionPlanException error)
         {
@@ -365,6 +365,20 @@ public static class OperationalArtifact
                 throw new OperationalArtifactException("invalid_result", $"containers[{index}].placements holds a non-object entry");
             }
         }
+    }
+
+    /// <summary>
+    /// The result as the v1 artifact reads it: every placement without its <c>placement_id</c>.
+    /// v1 is closed and its embedded plan predates the id, which stays recoverable from the
+    /// container's <c>id</c> and the reference's position, item type and orientation. Read after
+    /// <see cref="RequireObjects"/>, so every entry is an object. O(P).
+    /// </summary>
+    private static JsonObject WithoutPlacementIds(JsonObject result)
+    {
+        var containers = Containers(result).Select((container, index) => (JsonValue)container.With("placements",
+            new JsonArray([.. Placements(index, container).Select(placement => (JsonValue)new JsonObject(
+                placement.Members.Where(member => member.Key != "placement_id")))])));
+        return result.With("containers", new JsonArray([.. containers]));
     }
 
     private static ImmutableArray<JsonObject> Containers(JsonObject result) =>

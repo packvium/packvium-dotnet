@@ -69,6 +69,38 @@ internal static class Stacking
         }
     }
 
+    /// <summary>
+    /// A floor placement on a pallet rests on its overlap with the deck alone, judged by the ratio
+    /// and centre-of-gravity rule a supporting item would be. O(entries).
+    /// </summary>
+    public static void CheckDeckSupport(ImmutableArray<Entry> entries, DeckSpec deck, Ratio globalSupport, List<ResultIssue> issues)
+    {
+        var surface = new Cuboid(deck.X, deck.Y, -1, deck.Length, deck.Width, 1);
+        foreach (var entry in entries)
+        {
+            if (entry.Spec is not { } spec || !entry.Envelope.Z.IsZero)
+            {
+                continue;
+            }
+            var required = globalSupport.CompareTo(spec.MinimumSupportRatio) < 0 ? spec.MinimumSupportRatio : globalSupport;
+            if (required.CompareTo(BigInteger.Zero) <= 0)
+            {
+                continue;
+            }
+            var area = entry.Envelope.OverlapAreaXy(surface);
+            if (area < PartsPerMillion.RequiredSupportArea(entry.Envelope.BaseArea, PartsPerMillion.Of(required)))
+            {
+                var ratio = Ratio.Of(area, entry.Envelope.BaseArea);
+                issues.Add(Issues.Of("insufficient_support",
+                    $"{entry.Label}: {PyFormat.Fixed6(ratio.ToDouble())} < {PyFormat.Fixed6(required.ToDouble())} on the deck"));
+            }
+            else if (area * 2 <= entry.Envelope.BaseArea && !SupportHull.HoldsCentroid(entry.Envelope, [surface]))
+            {
+                issues.Add(Issues.Of("centre_of_gravity_unsupported", $"{entry.Label}: centroid outside the deck"));
+            }
+        }
+    }
+
     private static void CheckSupporter(Entry entry, ItemSpec spec, Entry lower, List<ResultIssue> issues)
     {
         if (lower.Spec is not { } lowerSpec)

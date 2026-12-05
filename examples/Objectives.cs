@@ -68,6 +68,23 @@ public static class Objectives
             Console.WriteLine($"landed_cost*      refused: {refusal.Message}");
         }
 
+        // A price means nothing without its currency, so a rate card may say which one it is in,
+        // and the request must then say the same: the result echoes it as currency. The engine
+        // never converts and never ranks by it -- it refuses a card priced in another currency
+        // rather than add euros to dollars.
+        var inEuros = new Container("roomy", Dimensions.Mm("400", "400", "400"), maxPayload: Weight.Parse("20 kg"),
+            rateTable: new RateTable([6_000, 20_000], [900, 1_500], currency: "EUR"));
+        var quoted = new Packer(byMoney).Pack(Widgets, [inEuros], [], "EUR");
+        Console.WriteLine($"landed_cost EUR   {quoted.Score[1]} {quoted.Currency}");
+        try
+        {
+            new Packer(byMoney).Pack(Widgets, [inEuros], [], "USD");
+        }
+        catch (InvalidRequestException refusal)
+        {
+            Console.WriteLine($"landed_cost USD   refused: {refusal.Reason} {refusal.Field}");
+        }
+
         // open_dimension_height: the shortest stack, for a box with no lid or a doorway to clear.
         Console.WriteLine($"open_dimension    {Solve(new PackingConfig(objective: "open_dimension_height", timeLimitMs: SafetyFuseMs), [snug, roomy])}");
 
@@ -83,6 +100,15 @@ public static class Objectives
         var kept = result.Containers.SelectMany(c => c.Placements).Select(p => p.Instance.Item.Id).Order(StringComparer.Ordinal);
         var left = result.Unpacked.Select(u => u.Instance.Item.Id).Order(StringComparer.Ordinal);
         Console.WriteLine($"maximum_value     packed: {Python.List(kept)} left behind: {Python.List(left)}");
+
+        // Every objective above except the two weight-priced ones states a lower bound on its
+        // score: no packing that obeys the request can score below it. Here the bound equals the
+        // score, so no packing could leave less value behind. The status stays best_found rather
+        // than optimal only because two items were left out; a result short of its bound carries
+        // the gap instead (gap_key, absolute_gap, relative_gap).
+        var bound = (IEnumerable<long>)result.Optimality.Attributes.First(attribute => attribute.Key == "lower_bound").Value;
+        Console.WriteLine($"maximum_value     {result.Optimality.Code} bound: {Python.IntegerList(bound)} "
+                          + $"score: {Python.IntegerList(result.Score)}");
     }
 
     private static string Solve(PackingConfig config, IEnumerable<Container> containers)

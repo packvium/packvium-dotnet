@@ -70,6 +70,9 @@ public sealed class RequestObjectsCorpusTests
         ["container-made-to-measure-not-object"] = "a machine that is not an object is not a MadeToMeasure",
         ["container-deformable-boundary-not-object"] = "the object holds the bag's kind, not a block",
         ["container-deformable-boundary-kind-missing"] = "the object holds the bag's kind, not a block",
+        ["container-pallet-overhang-limit-not-object"] = "a limit that is not an object is not an OverhangLimit",
+        ["container-pallet-overhang-limit-length-missing"] = "OverhangLimit requires both axes",
+        ["container-pallet-overhang-limit-width-missing"] = "OverhangLimit requires both axes",
         ["item-id-missing"] = "Item requires an id",
         ["item-dimensions-missing"] = "Item requires dimensions",
         ["item-side-missing"] = "Dimensions requires all three sides",
@@ -85,6 +88,9 @@ public sealed class RequestObjectsCorpusTests
         ["effort-key-unknown"] = UnknownKey,
         ["container-deformable-boundary-key-unknown"] = UnknownKey,
         ["container-made-to-measure-key-unknown"] = UnknownKey,
+        ["container-gusseted-bag-key-unknown"] = UnknownKey,
+        ["an-unknown-boundary-key-before-a-missing-gusset"] = UnknownKey,
+        ["container-pallet-overhang-limit-key-unknown"] = UnknownKey,
         ["unknown-configuration-key-before-its-values"] = UnknownKey,
         ["unsupported-before-units"] = "an unsupported field has no object form",
         ["unsupported-before-an-item"] = "an unsupported field has no object form",
@@ -97,6 +103,10 @@ public sealed class RequestObjectsCorpusTests
         ["effort-limit-text"] = Typed,
         ["item-stacking-group-number"] = Typed,
         ["item-accepts-stacking-groups-entry-number"] = Typed,
+        ["currency-number"] = Typed + ": the request currency is a string",
+        ["currency-list"] = Typed + ": the request currency is a string",
+        ["rate-table-currency-number"] = Typed + ": RateTable.Currency is a string",
+        ["fixed-placement-id-not-a-string"] = Typed + ": FixedPlacement.PlacementId is a string",
         ["fixed-position-unparsable"] = "a Point holds integer ticks, not text",
         ["fixed_placements.position.x=\"-1\""] = NegativePosition,
         ["fixed_placements.position.x=-1"] = NegativePosition,
@@ -110,15 +120,25 @@ public sealed class RequestObjectsCorpusTests
         ["item-allowed-rotation-lowercase"] = "Rotation has no such member",
         ["item-shape-type-unknown"] = "ShapeType has no such member",
         ["fixed-orientation-unknown"] = "Rotation has no such member",
+        ["item-allowed-rotation-reflection-on-a-hull"] = "Rotation has no such member",
+        ["item-allowed-rotation-legacy-spelled-signed-on-a-hull"] = "Rotation has no such member",
+        ["item-allowed-rotation-signed-beside-an-unknown-shape"] = "ShapeType has no such member",
+        ["fixed-orientation-reflection-on-a-hull"] = "Rotation has no such member",
         ["configuration-solvers-not-list"] = Letters,
         ["units-not-object"] = Units,
         ["units-list"] = Units,
         ["units-length-object"] = Typed + ": a measure's unit is a string",
         ["units-length-list"] = Typed + ": a measure's unit is a string",
+        ["units-weight"] = Units,
+        ["units-unknown-key"] = Units,
+        ["units-unknown-keys-first-in-code-point-order"] = Units,
+        ["units-unknown-key-null"] = Units,
+        ["unknown-units-key-before-its-length"] = Units,
         ["output-not-object"] = Output,
         ["output-length-unit-unknown"] = Output,
         ["output-weight-unit-unknown"] = Output,
         ["output-before-configuration"] = Output,
+        ["output-before-currency"] = Output,
     };
 
     /// <summary>Cases the object path answers differently on purpose.</summary>
@@ -131,6 +151,7 @@ public sealed class RequestObjectsCorpusTests
         ["an-item-id-before-its-quantity"] = ConstructorFirst,
         ["item-ids-before-containers"] = ConstructorFirst,
         ["container-ids-before-fixed-placements"] = ConstructorFirst,
+        ["currency-before-configuration"] = ConstructorFirst,
         ["configuration-boolean-before-effort-budget"] = "two faults: the EffortBudget is built, and refuses its own "
                                                          + "value, before the PackingConfig that holds it",
         ["an-item-quantity-before-its-booleans"] = "two faults: a flag is read while the Item's arguments are built, "
@@ -145,6 +166,7 @@ public sealed class RequestObjectsCorpusTests
         ["container.obstacles.origin.y=2^53 ticks"] = CeilingSecond,
         ["container.obstacles.origin.z=2^53 ticks"] = CeilingSecond,
         ["container.obstacles.dimensions.length=2^53 ticks"] = CeilingSecond,
+        ["container-gusseted-bag-side-gusset-depth-past-the-ceiling"] = CeilingSecond,
         ["item.weight=2^53 as a number"] = NumberRule,
         ["item.max_top_load=2^53 as a number"] = NumberRule,
         ["container.tare_weight=2^53 as a number"] = NumberRule,
@@ -154,7 +176,7 @@ public sealed class RequestObjectsCorpusTests
     };
 
     /// <summary>Pinned, so the skip set cannot grow without this line changing too.</summary>
-    private const int Skipped = 102;
+    private const int Skipped = 124;
 
     private sealed record Refusal(Exception? Error, string Stage);
 
@@ -228,6 +250,7 @@ public sealed class RequestObjectsCorpusTests
         List<Item> items;
         List<Container> containers;
         List<FixedPlacement> fixedPlacements;
+        string? currency;
         try
         {
             var data = RequestReader.WithoutNullOptionals((JsonObject)request);
@@ -241,6 +264,7 @@ public sealed class RequestObjectsCorpusTests
                 .Select(raw => RequestReader.ReadContainer((JsonObject)raw, unit))];
             fixedPlacements = [.. ((data.GetPresent("fixed_placements") as JsonArray)?.Items ?? [])
                 .Select(raw => FixedPlacementOf((JsonObject)raw, unit))];
+            currency = (data.GetPresent("currency") as JsonString)?.Value;
         }
 #pragma warning disable CA1031 // What the objects could not be built from is the finding.
         catch (Exception error)
@@ -249,7 +273,7 @@ public sealed class RequestObjectsCorpusTests
         }
         try
         {
-            new Packer(config).Pack(items, containers, fixedPlacements);
+            new Packer(config).Pack(items, containers, fixedPlacements, currency);
         }
         catch (Exception error)
         {
@@ -267,7 +291,8 @@ public sealed class RequestObjectsCorpusTests
         return new FixedPlacement(((JsonString)raw.Require("item_type")).Value, ((JsonString)raw.Require("container_type")).Value,
             new Point(Axis("x"), Axis("y"), Axis("z")), Rotations.Parse(((JsonString)raw.Require("orientation")).Value),
             JsonValues.WholeNumber(raw.Get("container_instance") ?? new JsonInteger(1))
-            ?? throw new ArgumentException("container_instance is not a whole number"));
+            ?? throw new ArgumentException("container_instance is not a whole number"),
+            (raw.GetPresent("placement_id") as JsonString)?.Value);
     }
 
     private static bool SameRefusal(Exception json, Refusal objects)

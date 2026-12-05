@@ -83,9 +83,10 @@ public static class CandidateFinder
         }
         var inner = container.InnerDimensions;
         var (limitX, limitY, limitZ) = (inner.Length.Ticks, inner.Width.Ticks, inner.Height.Ticks);
-        // A flat bag also needs a + c <= L and b + c <= W over the running extents grown by the
-        // candidate: O(1), and the extents only grow, so no admitted verdict flips.
+        // A flat bag also needs a + c <= L and b + c <= W + G over the running extents grown by
+        // the candidate: O(1), and the extents only grow, so no admitted verdict flips.
         var bag = container.IsFlatBag;
+        var girthY = limitY + container.SideGussetTicks;
         var (bagX, bagY, bagZ) = (state.MaxX, state.MaxY, state.MaxZ);
         var clearance = config.Clearance.Ticks;
         var forms = Forms(item, config, clearance);
@@ -134,7 +135,7 @@ public static class CandidateFinder
                 if (bag)
                 {
                     var thickness = Math.Max(z2, bagZ);
-                    if (Math.Max(x2, bagX) + thickness > limitX || Math.Max(y2, bagY) + thickness > limitY)
+                    if (Math.Max(x2, bagX) + thickness > limitX || Math.Max(y2, bagY) + thickness > girthY)
                     {
                         continue;
                     }
@@ -233,11 +234,11 @@ public static class CandidateFinder
     /// <summary>The share of the base the direct supporters carry, as the nearest double.</summary>
     public static double SupportRatioOf(ContainerState state, ItemInstance item, Candidate candidate)
     {
+        var box = new AxisAlignedBox(candidate.Point, candidate.EnvelopeDimensions);
         if (candidate.Point.Z == 0)
         {
-            return 1.0;
+            return PalletOverhang.FloorSupportRatio(state.Container.Deck, box);
         }
-        var box = new AxisAlignedBox(candidate.Point, candidate.EnvelopeDimensions);
         var support = DirectSupportView.For(state.Placements, item, box);
         return DecimalRendering.TrueDivide(support.SupportingArea, candidate.EnvelopeDimensions.BaseArea);
     }

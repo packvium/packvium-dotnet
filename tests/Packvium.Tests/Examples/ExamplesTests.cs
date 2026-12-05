@@ -34,8 +34,8 @@ public sealed partial class ExamplesTests
         ],
         ["serialization"] =
         [
-            ("  sending one anyway: unsupported_feature: the Python engine does not yet implement container.pallet_overhang_limit; the r",
-             "  sending one anyway: unsupported_feature: the .NET engine does not yet implement container.pallet_overhang_limit; the req"),
+            ("  sending one anyway: unsupported_feature: the Python engine does not yet implement container.pallet_overhang_limit+axles;",
+             "  sending one anyway: unsupported_feature: the .NET engine does not yet implement container.pallet_overhang_limit+axles; t"),
             ("the CLI takes exactly the document above:  echo '...' | python3 -m packvium",
              "the CLI takes exactly the document above:  echo '...' | Packvium.Cli"),
         ],
@@ -62,10 +62,8 @@ public sealed partial class ExamplesTests
              "  PHP, Java, .NET and Go return identical results at the same version and produce"),
             ("  and JavaScript are held to a valid answer at or above the objective floor, and",
              "  this exact form; Rust and JavaScript return a valid answer at or above the"),
-            ("  `examples/execution.mjs` prints 1280 bytes here rather than 1877 for that",
+            ("  `examples/execution.mjs` prints another byte count here for that reason.",
              "  objective floor, so their plan for this request can be a different length."),
-            ("  reason. Whose packing is better is a question the plan never answers.",
-             "  Whose packing is better is a question the plan never answers."),
             ("  loading order from geometry this adapter never sees, so without one it says",
              "  loading order from geometry the plan builder never sees, so without one it says"),
         ],

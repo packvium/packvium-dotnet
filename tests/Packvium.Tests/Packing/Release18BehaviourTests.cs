@@ -51,13 +51,11 @@ public sealed class Release18BehaviourTests
             CanonicalJsonWriter.Write(result.Require("optimality")));
     }
 
-    [Theory]
-    [InlineData("maximum_volume")]
-    [InlineData("maximum_value")]
-    public void AnObjectiveTheBoundDoesNotCoverStatesNone(string objective)
+    [Fact]
+    public void AnObjectiveTheBoundDoesNotCoverStatesNone()
     {
-        var result = Pack($$"""
-            "configuration": {"objective": "{{objective}}"},
+        var result = Pack("""
+            "configuration": {"objective": "shipping_cost", "dimensional_weight_divisor": 5000},
             """ + Cubes);
         Assert.Equal("feasible", Text(result, "status"));
         Assert.Equal(["code"], Field(result, "optimality").Keys);

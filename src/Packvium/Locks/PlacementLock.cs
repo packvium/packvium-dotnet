@@ -21,16 +21,22 @@ public sealed class LockSetException(string message) : ArgumentException(message
 /// One operator lock: an item type pinned to an exact position and orientation in one container
 /// of the result. Addressed the way the execution plan addresses a placement -- container index,
 /// item type, integer ticks and orientation, never an item id, which is an instance counter
-/// engines need not agree on.
+/// engines need not agree on. A lock read from a plan also carries the placement's
+/// <c>placement_id</c>, and preservation is then checked by it: the container index is a position
+/// in the emitted list, which the contract does not fix, so a re-solve that opened the same
+/// containers in another order would report a held lock as missing. A lock without an id keeps
+/// the index rule.
 /// </summary>
 public sealed record PlacementLock
 {
     /// <summary>Refuses an address the engine could not have emitted.</summary>
     /// <param name="containerIndex">The container's position in the result's <c>containers</c> list.</param>
     /// <param name="itemType">The <c>item_type</c> of the locked placement.</param>
-    /// <param name="orientation">The placement's orientation, one of the six rotation names such as <c>LWH</c>.</param>
+    /// <param name="orientation">The placement's orientation, one of the 24 rotation codes such as <c>LWH</c> or <c>-L-W+H</c>.</param>
     /// <param name="positionTicks">The placement's exact position in ticks (1/16000 mm), x, y and z.</param>
-    public PlacementLock(int containerIndex, string itemType, string orientation, (long X, long Y, long Z) positionTicks)
+    /// <param name="placementId">The plan reference's <c>placement_id</c>, whose last five entries must be this lock's own; null for none.</param>
+    public PlacementLock(int containerIndex, string itemType, string orientation, (long X, long Y, long Z) positionTicks,
+        string? placementId = null)
     {
         if (containerIndex < 0)
         {
@@ -40,7 +46,7 @@ public sealed record PlacementLock
         {
             throw new ArgumentException("a lock must name an item type");
         }
-        if (!Rotations.All.Any(rotation => string.Equals(rotation.Value(), orientation, StringComparison.Ordinal)))
+        if (!Rotations.TryParse(orientation, out _))
         {
             throw new ArgumentException($"{PythonText.Repr(orientation)} is not an orientation this engine emits");
         }
@@ -48,11 +54,25 @@ public sealed record PlacementLock
         {
             throw new ArgumentException("a lock's position cannot be negative");
         }
+        if (placementId is not null && !NamesThisPlacement(placementId, itemType, orientation, positionTicks))
+        {
+            throw new ArgumentException($"{PythonText.Repr(placementId)} is not the placement id of this lock");
+        }
         ContainerIndex = containerIndex;
         ItemType = itemType;
         Orientation = orientation;
         PositionTicks = positionTicks;
+        PlacementId = placementId;
     }
+
+    /// <summary>The 1.9 signature: a lock without a placement id, preserved by its container index.</summary>
+    public PlacementLock(int containerIndex, string itemType, string orientation, (long X, long Y, long Z) positionTicks)
+        : this(containerIndex, itemType, orientation, positionTicks, null)
+    {
+    }
+
+    /// <summary>The plan reference's <c>placement_id</c>; when set, preservation is checked by it.</summary>
+    public string? PlacementId { get; }
 
     /// <summary>The container's position in the result's <c>containers</c> list.</summary>
     public int ContainerIndex { get; }
@@ -76,6 +96,27 @@ public sealed record PlacementLock
 
     /// <summary>The slot as the reference prints it: <c>('LWH', (0, 0, 0))</c>.</summary>
     internal string SlotText => $"({PythonText.Repr(Orientation)}, {PositionText})";
+
+    /// <summary>
+    /// Whether the id is <c>[container id, x, y, z, item type, orientation]</c> in canonical JSON, with
+    /// a non-empty container id and the last five entries this lock's own. O(length of the id).
+    /// </summary>
+    private static bool NamesThisPlacement(string identifier, string itemType, string orientation,
+        (long X, long Y, long Z) position)
+    {
+        JsonValue parts;
+        try
+        {
+            parts = JsonReader.Parse(identifier);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+        return parts is JsonArray { Items: [JsonString { Value: { Length: > 0 } containerId }, _, _, _, _, _] }
+               && string.Equals(identifier, Domain.PlacementId.Of(containerId, position.X, position.Y, position.Z,
+                   itemType, orientation), StringComparison.Ordinal);
+    }
 
     internal static string Ticks((long X, long Y, long Z) ticks) =>
         string.Create(CultureInfo.InvariantCulture, $"({ticks.X}, {ticks.Y}, {ticks.Z})");

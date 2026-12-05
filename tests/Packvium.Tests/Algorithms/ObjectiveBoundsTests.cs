@@ -29,15 +29,18 @@ public sealed class ObjectiveBoundsTests
         foreach (var entry in cases)
         {
             var instances = ((JsonArray)entry.Require("instances")).Items.Cast<JsonObject>().ToList();
-            var computed = ObjectiveBounds.Vector(
-                instances.Select(instance => new Run(Big(instance.Require("volume")), 1)),
-                instances.Select(instance => new Run(Big(instance.Require("weight")), 1)),
-                instances.Any(instance => ((JsonBool)instance.Require("shrinks")).Value),
-                [.. ((JsonArray)entry.Require("containers")).Items.Cast<JsonObject>().Select(CapacityOf)]);
-            if (!Same(computed, entry.Require("bounds")))
+            var volumes = instances.Select(instance => new Run(Big(instance.Require("volume")), 1)).ToList();
+            var weights = instances.Select(instance => new Run(Big(instance.Require("weight")), 1)).ToList();
+            var values = instances.Select(instance => new Run(Big(instance.Require("value")), 1)).ToList();
+            var nests = instances.Any(instance => ((JsonBool)instance.Require("shrinks")).Value);
+            List<Capacity> capacities = [.. ((JsonArray)entry.Require("containers")).Items.Cast<JsonObject>().Select(CapacityOf)];
+            if (!Same(ObjectiveBounds.Vector(volumes, weights, nests, capacities), entry.Require("bounds")))
             {
                 wrong.Add(Name(entry));
             }
+            wrong.AddRange(Objectives(entry).Where(objective => !Same(
+                ObjectiveBounds.ObjectiveVector(volumes, weights, values, nests, capacities, objective.Key), objective.Value))
+                .Select(objective => $"{Name(entry)} {objective.Key}"));
         }
         Assert.Empty(wrong);
     }
@@ -53,10 +56,15 @@ public sealed class ObjectiveBoundsTests
             var path = Path.Combine(Conformance.ConformanceTests.CorpusDirectory(), "conformance", "fixtures",
                 ((JsonString)entry.Require("fixture")).Value);
             var call = RequestReader.Read(JsonReader.Parse(File.ReadAllBytes(path)));
+            // The engine bounds what it packs: a pallet's widened solving frame, not its deck.
+            call = call with { Containers = [.. call.Containers.Select(container => container.SolvingFrame())] };
             if (!Same(ObjectiveBounds.Vector(call.Items, call.Containers), entry.Require("bounds")))
             {
                 wrong.Add(Name(entry));
             }
+            wrong.AddRange(Objectives(entry).Where(objective => !Same(
+                ObjectiveBounds.ObjectiveVector(call.Items, call.Containers, objective.Key), objective.Value))
+                .Select(objective => $"{Name(entry)} {objective.Key}"));
             read++;
         }
         Assert.Empty(wrong);
@@ -106,13 +114,17 @@ public sealed class ObjectiveBoundsTests
     }
 
     [Fact]
-    public void OnlyTheDefaultAndLowestCostObjectivesGetABound()
+    public void TheRateObjectivesGetNoBound()
     {
         Item[] items = [new("a", Dimensions.OfTicks(10, 10, 10), quantity: 2)];
         Container[] containers = [new("box", Dimensions.OfTicks(10, 10, 20), costMinor: 7)];
         Assert.Equal([0L, 1, 7, 0, 1_000_000], ObjectiveBounds.ForRequest(items, containers, "default")!.Value);
         Assert.Equal([0L, 7, 1, 0, 1_000_000], ObjectiveBounds.ForRequest(items, containers, "lowest_cost")!.Value);
-        Assert.Null(ObjectiveBounds.ForRequest(items, containers, "maximum_volume"));
+        Assert.Equal([0L, 0, 1, 7, 0], ObjectiveBounds.ForRequest(items, containers, "maximum_value")!.Value);
+        Assert.Equal([0L, 20, 1, 7, 0], ObjectiveBounds.ForRequest(items, containers, "open_dimension_height")!.Value);
+        Assert.Equal([0L, 0, 1, 7, 0], ObjectiveBounds.ForRequest(items, containers, "maximum_volume")!.Value);
+        Assert.Null(ObjectiveBounds.ForRequest(items, containers, "shipping_cost"));
+        Assert.Null(ObjectiveBounds.ForRequest(items, containers, "lowest_landed_cost"));
     }
 
     private static long[] Bound((long Volume, long Count)[] volumes, (long Weight, long Count)[] weights,
@@ -139,6 +151,9 @@ public sealed class ObjectiveBoundsTests
         ? computed is null
         : computed is not null && computed.SequenceEqual(((JsonArray)expected).Items.Select(key => (long)Big(key)));
 
+    private static IEnumerable<KeyValuePair<string, JsonValue>> Objectives(JsonObject entry) =>
+        ((JsonObject)entry.Require("objectives")).Members;
+
     private static string Name(JsonObject entry) =>
         ((JsonString)(entry.GetPresent("name") ?? entry.Require("fixture"))).Value;
 
@@ -154,7 +169,7 @@ public sealed class ObjectiveBoundsTests
             Assert.Skip(Conformance.ConformanceTests.CorpusAbsent(path));
         }
         var scene = (JsonObject)JsonReader.Parse(File.ReadAllBytes(path));
-        Assert.Equal("packvium-objective-bounds/v1", ((JsonString)scene.Require("format")).Value);
+        Assert.Equal("packvium-objective-bounds/v2", ((JsonString)scene.Require("format")).Value);
         return scene;
     }
 }

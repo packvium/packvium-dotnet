@@ -94,7 +94,56 @@ public static class FixedPlacements
             "Nothing is solved when the starting point is impossible: a plan built on a",
             "collision or an overweight trailer would be wrong before the first pallet moved.",
             "`cannot_hold` names the fixed set as a whole; the detail says what is wrong.");
+
+        Python.Section("4. A store pallet is loaded, and the next plan quotes it by its id");
+        var loaded = Placements(Solve()).First(placement => placement.Get("fixed") is not JsonBool { Value: true });
+        var placementId = Text(loaded, "placement_id");
+        Console.WriteLine($"  placement_id: {placementId}");
+        var replanned = Solve(request => FixedList(request).Add(QuoteLoaded(loaded, placementId)));
+        var kept = Placements(replanned).Where(placement => placement.Get("fixed") is JsonBool { Value: true })
+            .Select(placement => Text(placement, "placement_id"));
+        Console.WriteLine($"  the replan keeps it: {(kept.Contains(placementId) ? "True" : "False")}");
+        try
+        {
+            Solve(request => FixedList(request).Add(QuoteLoaded(loaded,
+                placementId.Replace(Text(loaded, "orientation"), "LWH", StringComparison.Ordinal))));
+        }
+        catch (FixedPlacementException refusal)
+        {
+            Console.WriteLine($"  an id that names another orientation: {refusal.Reason}, {refusal.Field}");
+        }
+        Python.Say("",
+            "Every placement carries `placement_id`, the canonical JSON of its container id,",
+            "position in ticks, item type and orientation, so it is unique within a result and",
+            "any engine computes the same one. A fixed placement may quote it; it must then",
+            "name exactly the box the other fields describe, so a copy-paste slip is refused",
+            "rather than packed around.");
     }
+
+    /// <summary>The loaded pallet as a fixed placement: the result's own fields, and its id.</summary>
+    private static Node QuoteLoaded(JsonObject loaded, string placementId)
+    {
+        var position = (JsonObject)loaded.Require("position");
+        return new Node
+        {
+            ["item_type"] = Text(loaded, "item_type"),
+            ["container_type"] = "trailer",
+            ["position"] = new Node
+            {
+                ["x"] = Text((JsonObject)position.Require("x"), "value"),
+                ["y"] = Text((JsonObject)position.Require("y"), "value"),
+                ["z"] = Text((JsonObject)position.Require("z"), "value"),
+            },
+            ["orientation"] = Text(loaded, "orientation"),
+            ["placement_id"] = placementId,
+        };
+    }
+
+    private static NodeArray FixedList(Node request) => (NodeArray)request["fixed_placements"]!;
+
+    private static System.Collections.Generic.List<JsonObject> Placements(JsonObject result) =>
+        ((JsonArray)((JsonObject)((JsonArray)result.Require("containers")).Items[0]).Require("placements")).Items
+        .Cast<JsonObject>().ToList();
 
     private static JsonObject Solve(Action<Node>? change = null)
     {

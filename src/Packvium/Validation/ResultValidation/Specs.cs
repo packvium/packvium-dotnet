@@ -78,6 +78,14 @@ internal sealed record ItemSpec
 internal sealed record MachineSpec(ImmutableArray<BigInteger> Minimum, ImmutableArray<BigInteger> Increment, JsonValue PricePerSquareMetreMinor,
     BigInteger TarePerSquareMetre, ImmutableArray<BigInteger> Allowance);
 
+/// <summary>The weight-bearing deck inside a pallet's solving frame, in ticks: its corner and its declared footprint.</summary>
+internal readonly record struct DeckSpec(BigInteger X, BigInteger Y, BigInteger Length, BigInteger Width)
+{
+    public BigInteger X2 => X + Length;
+
+    public BigInteger Y2 => Y + Width;
+}
+
 /// <summary>One axle: its position and optional load limit, in ticks.</summary>
 internal sealed record Axle(BigInteger Position, BigInteger? MaxLoad);
 
@@ -123,9 +131,15 @@ internal sealed record ContainerSpec
 
     public required bool FlatBag { get; init; }
 
+    /// <summary>A gusseted bag's side gusset depth, which widens the width girth; 0 for any other container.</summary>
+    public required BigInteger SideGusset { get; init; }
+
     public required bool ReportsAchievedExtent { get; init; }
 
     public required MachineSpec? MadeToMeasure { get; init; }
+
+    /// <summary>A pallet's deck inside its solving frame, which <see cref="Inner"/> then is; null for any other container.</summary>
+    public required DeckSpec? Deck { get; init; }
 
     public BigInteger Volume => Inner[0] * Inner[1] * Inner[2];
 }

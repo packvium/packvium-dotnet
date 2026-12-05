@@ -50,6 +50,10 @@ internal static class MadeToMeasure
                 $"{containerId}: {PyFormat.IntTuple(fabricated)} beyond {PyFormat.IntTuple(spec.Inner)}"));
         }
         var reportedInner = Extents.ReportedTicks(Json.Get(packed, "inner_dimensions"));
+        if (!Extents.Matches(reportedInner, fabricated) && ReserveCut(packed, spec, machine, fabricated, reportedInner) is { } cut)
+        {
+            fabricated = cut;
+        }
         if (!Extents.Matches(reportedInner, fabricated))
         {
             issues.Add(Issues.Of("fabricated_dimensions_mismatch",
@@ -71,6 +75,37 @@ internal static class MadeToMeasure
         Compare(Extents.NestedTicks(packed, "gross_weight"), gross, "gross_weight_mismatch", containerId, issues);
         return spec with { Inner = fabricated, Outer = outer, CostMinor = new JsonInteger(cost), TareWeight = tare };
     }
+
+    /// <summary>
+    /// The reported box when it is a reserve cut, else null: the tight box breaks the void-fill
+    /// reserve, and the reported one is on the machine grid between the tight box and the maximum.
+    /// That it keeps the reserve is the ordinary reserve check's. Reads the reported used volume,
+    /// which <c>used_volume_mismatch</c> holds to the placements. O(1).
+    /// </summary>
+    private static ImmutableArray<BigInteger>? ReserveCut(JsonValue packed, ContainerSpec spec, MachineSpec machine,
+        ImmutableArray<BigInteger> tight, ImmutableArray<JsonValue>? reported)
+    {
+        if (spec.VoidFillReserveRatio.CompareTo(BigInteger.Zero) == 0 || reported is not { } stated)
+        {
+            return null;
+        }
+        if (!stated.All(side => side is JsonInteger))
+        {
+            return null;
+        }
+        var sides = stated.Select(side => ((JsonInteger)side).Value).ToImmutableArray();
+        var onGrid = Enumerable.Range(0, 3).All(axis => tight[axis] <= sides[axis] && sides[axis] <= spec.Inner[axis]
+            && Exact.FloorMod(sides[axis] - machine.Minimum[axis], machine.Increment[axis]).IsZero);
+        if (!onGrid || Json.Get(packed, "used_volume_ticks3") is not JsonString { Value: var used } || !IsAsciiDigits(used))
+        {
+            return null;
+        }
+        var volume = tight[0] * tight[1] * tight[2];
+        var reserved = PartsPerMillion.Reserve(volume, PartsPerMillion.Of(spec.VoidFillReserveRatio));
+        return BigInteger.Parse(used, System.Globalization.CultureInfo.InvariantCulture) > volume - reserved ? sides : null;
+    }
+
+    private static bool IsAsciiDigits(string text) => text.Length > 0 && text.All(character => character is >= '0' and <= '9');
 
     /// <summary>The summed weight of every placement whose type the request declares. O(placements).</summary>
     public static BigInteger Payload(JsonValue packed, Ordered<ItemSpec> items)

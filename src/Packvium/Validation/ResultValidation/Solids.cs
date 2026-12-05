@@ -20,23 +20,26 @@ internal static class Solids
     public static ImmutableArray<TickVector> PlacedHull(Entry entry)
     {
         var (envelope, spec) = (entry.Envelope, entry.Spec);
-        if (spec is null || !spec.IsConvexHull || spec.HullVertices is not { } hull || spec.StopIndex is not JsonNull)
+        var orientation = Json.At(entry.Placement, "orientation");
+        if (spec is null || !spec.IsConvexHull || spec.HullVertices is not { } hull || spec.StopIndex is not JsonNull
+            || !Geometry.IsRotation(orientation))
         {
             return envelope.Vertices();
         }
-        var axes = Geometry.Axes(Json.At(entry.Placement, "orientation"));
-        var rotated = Geometry.Permute(spec.Dimensions, axes);
+        var code = ((JsonString)orientation).Value;
+        var rotated = Geometry.Permute(spec.Dimensions, Geometry.Axes(code));
         if (envelope.Length != rotated[0] || envelope.Width != rotated[1] || envelope.Height != rotated[2])
         {
             return envelope.Vertices();
         }
         var origin = new TickVector(envelope.X, envelope.Y, envelope.Z);
-        return [.. Geometry.RotateHull(hull, axes).Select(vertex => origin + vertex)];
+        return [.. Geometry.RotateHull(hull, code).Select(vertex => origin + vertex)];
     }
 
     /// <summary>
     /// Space a placement takes: its compressed box, its hull, or its own reported box. Volume is a
-    /// property of the physical hull and does not inherit the box collision falls back to.
+    /// property of the physical hull and does not inherit the box collision falls back to; a
+    /// proper rotation keeps it, so the authored vertices answer for every orientation.
     /// </summary>
     public static BigInteger OccupiedVolume(JsonValue placement, ItemSpec? spec, BigInteger load)
     {
@@ -49,7 +52,7 @@ internal static class Solids
         }
         if (spec is not null && spec.IsConvexHull && spec.HullVertices is { } hull)
         {
-            return Geometry.HullVolume(Geometry.RotateHull(hull, Geometry.Axes(Json.At(placement, "orientation"))));
+            return Geometry.HullVolume(hull);
         }
         return Extents.Tick(dimensions, "length") * Extents.Tick(dimensions, "width") * Extents.Tick(dimensions, "height");
     }

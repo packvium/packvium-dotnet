@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Packvium.Domain;
 using Packvium.Packing;
+using Packvium.Serialization;
 using Packvium.Units;
 
 namespace Packvium.Examples;
@@ -113,7 +114,38 @@ public static class Constraints
             [.. parts.Select((d, n) => new Item($"kit-{n + 1}", d, Weight.Parse("2 kg")))],
             [.. parts.Select((d, n) => new Item($"kit-{n + 1}", d, Weight.Parse("2 kg"), group: "assembly"))],
             shelf);
+
+        // Goods may stand a little past a pallet's deck edge. pallet_overhang_limit says how
+        // much: length at each end, width at each side. The crate is 50 mm longer and wider than
+        // the euro deck, so without a limit it fits nowhere; with 50 mm allowed it overhangs 25 mm
+        // all round. Only the deck bears weight, so support_ratio is the share of the base on the
+        // deck, and minimum_support_ratio still applies. Coordinates are measured from the corner
+        // of the overhang zone, so the deck starts at (50, 50), and the packed pallet reports the
+        // deck grown by the overhang actually used. A load the deck holds is never overhung.
+        Console.WriteLine("\npallet_overhang_limit");
+        Item[] oversized = [new("crate", Dimensions.Mm("1250", "850", "400"), Weight.Parse("10 kg"))];
+        foreach (var (label, limit) in (ValueTuple<string, OverhangLimit?>[])
+                 [("no limit", null), ("50 mm each way", new OverhangLimit(Length.Mm("50"), Length.Mm("50")))])
+        {
+            Container pallet = new("euro", Dimensions.Mm("1200", "800", "1000"), maxPayload: Weight.Parse("1000 kg"),
+                palletOverhangLimit: limit);
+            var outcome = new Packer(new PackingConfig(SolverProfile.Balanced, timeLimitMs: SafetyFuseMs, minimumSupportRatio: 0.75))
+                .Pack(oversized, [pallet]);
+            Console.WriteLine($"  {label + ":",-16} {outcome.Containers.Length} pallet(s), {outcome.Unpacked.Length} refused");
+            foreach (var packed in ((JsonArray)ResultWriter.Write(outcome).Require("containers")).Items.Cast<JsonObject>())
+            {
+                var achieved = (JsonObject)packed.Require("achieved_dimensions");
+                var placement = (JsonObject)((JsonArray)packed.Require("placements")).Items[0];
+                var position = (JsonObject)placement.Require("position");
+                Console.WriteLine($"      achieved {Value(achieved, "length")} x {Value(achieved, "width")} mm,"
+                                  + $" crate at ({Value(position, "x")}, {Value(position, "y")}),"
+                                  + $" support_ratio {((JsonString)placement.Require("support_ratio")).Value}");
+            }
+        }
     }
+
+    private static string Value(JsonObject measures, string axis) =>
+        ((JsonString)((JsonObject)measures.Require(axis)).Require("value")).Value;
 
     private static void Compare(string rule, IReadOnlyList<Item> without, IReadOnlyList<Item> withRule,
         IReadOnlyList<Container> containers)

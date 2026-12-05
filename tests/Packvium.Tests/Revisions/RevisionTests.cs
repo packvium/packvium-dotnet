@@ -26,7 +26,8 @@ public sealed class RevisionTests
                    {"id": "slab", "quantity": 1, "dimensions": {"length": "200", "width": "100", "height": "50"}}],
          "containers": [{"id": "box", "quantity": 3, "inner_dimensions": {"length": "200", "width": "100", "height": "200"}},
                         {"id": "crate", "inner_dimensions": {"length": "300", "width": "200", "height": "200"}}],
-         "configuration": {"solver_profile": "balanced", "minimum_support_ratio": 1.0}}
+         "configuration": {"solver_profile": "balanced", "minimum_support_ratio": 1.0,
+                           "time_limit_ms": 60000, "effort_budget": {"max_search_nodes": 100000}}}
         """;
 
     internal static JsonValue J(string json) => JsonReader.Parse(json);

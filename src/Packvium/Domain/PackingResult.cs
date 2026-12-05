@@ -142,8 +142,10 @@ public sealed class PackingResult
     public PackingResult(PackingStatus status, IEnumerable<PackedContainer> containers, IEnumerable<UnpackedItem> unpacked,
         AlgorithmReport algorithm, IEnumerable<long> score, IEnumerable<string>? warnings = null,
         IEnumerable<PackingResult>? alternatives = null, ResultFact? feasibility = null, ResultFact? termination = null,
-        ResultFact? optimality = null, string objective = "default", IEnumerable<object>? catalogVersionsUsed = null)
+        ResultFact? optimality = null, string objective = "default", IEnumerable<object>? catalogVersionsUsed = null,
+        string? currency = null)
     {
+        Currency = currency;
         Status = status;
         Containers = [.. containers];
         Unpacked = [.. unpacked];
@@ -161,6 +163,16 @@ public sealed class PackingResult
                 !algorithm.TimeLimitReached, algorithm.TimeLimitReached, true, algorithm.TimeLimitReached),
         ], status == PackingStatus.InvalidResult);
         Optimality = optimality ?? derived.Optimality;
+    }
+
+    /// <summary>The 1.9 signature: a result that declares no currency.</summary>
+    public PackingResult(PackingStatus status, IEnumerable<PackedContainer> containers, IEnumerable<UnpackedItem> unpacked,
+        AlgorithmReport algorithm, IEnumerable<long> score, IEnumerable<string>? warnings,
+        IEnumerable<PackingResult>? alternatives, ResultFact? feasibility, ResultFact? termination,
+        ResultFact? optimality, string objective, IEnumerable<object>? catalogVersionsUsed)
+        : this(status, containers, unpacked, algorithm, score, warnings, alternatives, feasibility, termination, optimality,
+            objective, catalogVersionsUsed, null)
+    {
     }
 
     public PackingStatus Status { get; }
@@ -188,11 +200,14 @@ public sealed class PackingResult
     /// <summary>The request's catalog references, carried back verbatim by the serialization layer.</summary>
     public ImmutableArray<object> CatalogVersionsUsed { get; }
 
+    /// <summary>The request's ISO 4217 code, echoed only when the request declares one; never priced or ranked by.</summary>
+    public string? Currency { get; }
+
     public bool Complete => Unpacked.IsEmpty;
 
     public long PackedItemCount => Containers.Sum(container => container.PlacementCount);
 
     public PackingResult WithCatalogVersionsUsed(IEnumerable<object> references) =>
         new(Status, Containers, Unpacked, Algorithm, Score, Warnings, Alternatives, Feasibility, Termination, Optimality,
-            Objective, references);
+            Objective, references, Currency);
 }

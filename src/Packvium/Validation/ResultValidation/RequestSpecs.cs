@@ -23,9 +23,11 @@ internal static class RequestSpecs
         ["ft"] = "ft", ["tick"] = "tick", ["ticks"] = "ticks", ["millimeter"] = "mm", ["millimeters"] = "mm",
     };
 
-    private static readonly ImmutableArray<JsonValue> UprightRotations = [new JsonString("LWH"), new JsonString("WLH")];
+    private static readonly ImmutableArray<JsonValue> UprightRotations = [.. Geometry.Upright.Select(code => (JsonValue)new JsonString(code))];
 
-    private static readonly ImmutableArray<JsonValue> EveryRotation = [.. Geometry.Orientations.Select(code => (JsonValue)new JsonString(code))];
+    private static readonly ImmutableArray<JsonValue> BoxRotations = [.. Geometry.Orientations.Select(code => (JsonValue)new JsonString(code))];
+
+    private static readonly JsonString ConvexHull = new("convex_hull");
 
     /// <summary>
     /// A field the request schema types boolean: absent or null is its default, and any other
@@ -40,8 +42,9 @@ internal static class RequestSpecs
 
     /// <summary>
     /// <c>units.length</c> as every engine reads it: <c>units</c> or <c>units.length</c> absent or null
-    /// is millimetres; a <c>units</c> that is not an object, or a length unit the engines do not
-    /// know, is refused naming the field rather than failing inside the arithmetic.
+    /// is millimetres; a <c>units</c> that is not an object, a key other than <c>length</c> (the first
+    /// in code-point order), or a length unit the engines do not know, is refused naming the field
+    /// rather than failing inside the arithmetic.
     /// </summary>
     public static string LengthUnit(JsonValue request)
     {
@@ -53,6 +56,12 @@ internal static class RequestSpecs
         if (units is not JsonObject)
         {
             throw MalformedResultException.ContractBreak("units must be an object");
+        }
+        var unknown = ((JsonObject)units).Keys.Where(key => key != "length").Order(Packvium.Units.CodePointComparer.Instance)
+            .FirstOrDefault();
+        if (unknown is not null)
+        {
+            throw MalformedResultException.ContractBreak($"units.{unknown} is not a known field");
         }
         var length = Json.Get(units, "length");
         if (length is JsonNull)
@@ -67,6 +76,26 @@ internal static class RequestSpecs
         return code;
     }
 
+    /// <summary>
+    /// The codes an item may be placed in: its list, or the six legacy codes, narrowed to the
+    /// upright ones under <c>keep_upright</c>. A signed code counts only on a hull -- the engines
+    /// refuse it anywhere else -- so a box placed in one reads as a forbidden rotation.
+    /// </summary>
+    private static ImmutableArray<JsonValue> AllowedRotations(JsonValue raw, bool keepUpright)
+    {
+        var listed = Json.Get(raw, "allowed_rotations");
+        var rotations = listed is JsonNull ? BoxRotations : Json.Items(listed, "allowed_rotations");
+        if (!Json.PyEquals(Json.Get(raw, "shape_type"), ConvexHull))
+        {
+            rotations = [.. rotations.Where(code => BoxRotations.Any(box => Json.PyEquals(box, code)))];
+        }
+        if (keepUpright)
+        {
+            rotations = [.. rotations.Where(code => UprightRotations.Any(upright => Json.PyEquals(upright, code)))];
+        }
+        return rotations;
+    }
+
     public static Ordered<ItemSpec> Items(JsonValue request, string unit)
     {
         var items = new Ordered<ItemSpec>();
@@ -77,12 +106,14 @@ internal static class RequestSpecs
             var keepUpright = Flag(raw, "keep_upright", false, where);
             var stackable = Flag(raw, "stackable", true, where);
             var mustBeOnFloor = Flag(raw, "must_be_on_floor", false, where);
-            var rotations = Json.Get(raw, "allowed_rotations");
+            var rotations = AllowedRotations(raw, keepUpright);
+            if (rotations.IsEmpty)
+            {
+                throw MalformedResultException.ContractBreak($"{where}.allowed_rotations must allow at least one rotation after keep_upright");
+            }
             var spec = new ItemSpec
             {
-                AllowedRotations = rotations is JsonNull
-                    ? keepUpright ? UprightRotations : EveryRotation
-                    : Json.Items(rotations, "allowed_rotations"),
+                AllowedRotations = rotations,
                 Id = Json.At(raw, "id"),
                 Dimensions = TickUnits.Dimensions(Json.At(raw, "dimensions"), unit),
                 Weight = TickUnits.ToTicks(Json.Get(raw, "weight", new JsonInteger(0)), "g", TickUnits.Weight),
@@ -123,12 +154,16 @@ internal static class RequestSpecs
             var outer = Json.Get(raw, "outer_dimensions");
             var machine = Json.Get(raw, "made_to_measure");
             var flatBag = Json.Get(raw, "deformable_boundary") is not JsonNull;
+            var obstacles = Obstacles(raw, unit);
+            var axles = Axles(raw, unit);
+            var (inner, deck) = FrameAndDeck(TickUnits.Dimensions(Json.At(raw, "inner_dimensions"), unit),
+                Json.Get(raw, "pallet_overhang_limit"), unit);
             var spec = new ContainerSpec
             {
-                Obstacles = Obstacles(raw, unit),
-                Axles = Axles(raw, unit),
+                Obstacles = obstacles,
+                Axles = axles,
                 Id = Json.At(raw, "id"),
-                Inner = TickUnits.Dimensions(Json.At(raw, "inner_dimensions"), unit),
+                Inner = inner,
                 AccessDirections = AccessDirections(raw),
                 Outer = outer is JsonNull ? null : TickUnits.Dimensions(outer, unit),
                 CostMinor = Json.Get(raw, "cost_minor", new JsonInteger(0)),
@@ -142,12 +177,33 @@ internal static class RequestSpecs
                 MaxStackDensity = Measured(raw, "max_stack_density", "g", TickUnits.Weight),
                 RateTable = Json.Get(raw, "rate_table"),
                 FlatBag = flatBag,
-                ReportsAchievedExtent = flatBag || machine is not JsonNull,
+                SideGusset = SideGusset(Json.Get(raw, "deformable_boundary"), unit),
+                ReportsAchievedExtent = flatBag || machine is not JsonNull || deck is not null,
                 MadeToMeasure = machine is JsonNull ? null : Machine(machine, unit),
+                Deck = deck,
             };
             containers.Set(spec.Id, spec);
         }
         return containers;
+    }
+
+    /// <summary>A gusseted bag's side gusset depth in ticks, else 0.</summary>
+    private static BigInteger SideGusset(JsonValue boundary, string unit) =>
+        boundary is JsonNull || Json.Get(boundary, "side_gusset_depth") is var depth && depth is JsonNull
+            ? BigInteger.Zero
+            : TickUnits.ToTicks(depth, unit, TickUnits.Length);
+
+    /// <summary>A pallet's solving frame and the deck inside it, else the declared size and no deck.</summary>
+    private static (ImmutableArray<BigInteger> Inner, DeckSpec? Deck) FrameAndDeck(ImmutableArray<BigInteger> declared, JsonValue limit, string unit)
+    {
+        if (limit is JsonNull)
+        {
+            return (declared, null);
+        }
+        var overhangX = TickUnits.ToTicks(Json.At(limit, "length"), unit, TickUnits.Length);
+        var overhangY = TickUnits.ToTicks(Json.At(limit, "width"), unit, TickUnits.Length);
+        return ([declared[0] + 2 * overhangX, declared[1] + 2 * overhangY, declared[2]],
+            new DeckSpec(overhangX, overhangY, declared[0], declared[1]));
     }
 
     /// <summary><c>None if raw.get(key) is None else to_ticks(...)</c>.</summary>

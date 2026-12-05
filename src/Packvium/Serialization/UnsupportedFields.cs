@@ -20,16 +20,15 @@ public sealed class UnsupportedFeatureException(string message) : ArgumentExcept
 public static class UnsupportedFields
 {
     /// <summary>
-    /// Scope to field names, in the reference's scope order. <c>pallet_overhang_limit</c> was
-    /// reserved at the 1.1.0 contract freeze and is refused by every engine until one
-    /// implements it.
+    /// Scope to field names, in the reference's scope order. Every list is empty while this
+    /// engine is caught up; <c>pallet_overhang_limit</c> left the container list in 1.10.0.
     /// </summary>
     public static ImmutableArray<(string Scope, ImmutableArray<string> Fields)> ByScope { get; } =
     [
         ("request", []),
         ("configuration", []),
         ("item", []),
-        ("container", ["pallet_overhang_limit"]),
+        ("container", []),
     ];
 
     /// <summary>Throws naming every unsupported field the request sets, each once, in code-point order. O(n f).</summary>
@@ -49,6 +48,7 @@ public static class UnsupportedFields
                 .Select(field => $"{scope}.{field}"));
         }
         found.UnionWith(MadeToMeasureCombinations(request));
+        found.UnionWith(PalletOverhangCombinations(request));
         if (found.Count == 0)
         {
             return;
@@ -59,10 +59,10 @@ public static class UnsupportedFields
     }
 
     /// <summary>
-    /// The made-to-measure combinations 1.6 refuses. Each reads a container dimension or position
-    /// the fabricated box does not keep. Checked on the raw request, before any request error, with
-    /// the same type guards every engine applies. O(containers +
-    /// fixed placements).
+    /// The made-to-measure combinations still refused; a void-fill reserve left the list in 1.10.0.
+    /// Each reads a container dimension or position the fabricated box does not keep. Checked on
+    /// the raw request, before any request error, with the same type guards every engine applies.
+    /// O(containers + fixed placements).
     /// </summary>
     private static SortedSet<string> MadeToMeasureCombinations(JsonObject request)
     {
@@ -87,15 +87,6 @@ public static class UnsupportedFields
             {
                 found.Add("container.made_to_measure+obstacles");
             }
-            if (entry.Get("void_fill_reserve_ratio") switch
-                {
-                    JsonInteger integer => integer.Value.Sign > 0,
-                    JsonFloat number => number.Value > 0,
-                    _ => false,
-                })
-            {
-                found.Add("container.made_to_measure+void_fill_reserve_ratio");
-            }
         }
         if (measured.Count > 0 && request.Get("fixed_placements") is JsonArray fixedPlacements
             && fixedPlacements.Items.OfType<JsonObject>().Any(entry =>
@@ -105,6 +96,52 @@ public static class UnsupportedFields
         }
         return found;
     }
+
+    /// <summary>
+    /// The combinations a pallet with an overhang limit refuses. Obstacles and axles are placed in
+    /// the declared frame the widened frame moves; doors and route corridors would need a wall the
+    /// overhang crosses; a reserve is a share of a volume the limit leaves undefined; a box cut to
+    /// measure has no deck. A flat bag beside it is a request error instead. O(items + containers).
+    /// </summary>
+    private static SortedSet<string> PalletOverhangCombinations(JsonObject request)
+    {
+        var found = new SortedSet<string>(CodePointComparer.Instance);
+        var entries = request.Get("containers") is JsonArray array ? array.Items.OfType<JsonObject>() : [];
+        var pallets = false;
+        foreach (var entry in entries.Where(entry => entry.GetPresent("pallet_overhang_limit") is not null))
+        {
+            pallets = true;
+            foreach (var (name, present) in PalletCombinations(entry))
+            {
+                if (present)
+                {
+                    found.Add($"container.pallet_overhang_limit+{name}");
+                }
+            }
+        }
+        var items = request.Get("items") is JsonArray itemArray ? itemArray.Items.OfType<JsonObject>() : [];
+        if (pallets && items.Any(item => item.GetPresent("stop_index") is not null))
+        {
+            found.Add("container.pallet_overhang_limit+item.stop_index");
+        }
+        return found;
+    }
+
+    private static (string Name, bool Present)[] PalletCombinations(JsonObject entry) =>
+    [
+        ("access_directions", entry.Get("access_directions") is JsonArray { Items.Length: > 0 }),
+        ("axles", entry.GetPresent("axles") is not null),
+        ("made_to_measure", entry.GetPresent("made_to_measure") is not null),
+        ("obstacles", entry.Get("obstacles") is JsonArray { Items.Length: > 0 }),
+        ("void_fill_reserve_ratio", IsPositiveNumber(entry.Get("void_fill_reserve_ratio"))),
+    ];
+
+    private static bool IsPositiveNumber(JsonValue? value) => value switch
+    {
+        JsonInteger integer => integer.Value.Sign > 0,
+        JsonFloat number => number.Value > 0,
+        _ => false,
+    };
 
     private static ImmutableArray<string> Fields(string scope) => ByScope.First(entry => entry.Scope == scope).Fields;
 }

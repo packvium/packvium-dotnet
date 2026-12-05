@@ -62,10 +62,13 @@ public static class Revisions
         Section("2. What happened on the dock, recorded against that plan");
         var loaded = Objects(Objects(JsonApi.PackFromJson(root.Require("request")), "containers")[0], "placements")[0];
         var position = Get(loaded, "position");
+        // The lock may quote the result's own id for the box: it ties the lock to exactly the
+        // placement the dock saw, and an id that disagrees with the fields is refused.
         var events = JsonReader.Parse($$$"""
             [{"sequence": 1, "type": "placement_locked", "placement": {
                 "item_type": "cube", "container_type": "tote", "container_instance": 1,
-                "position": {{{Positions(position)}}}, "orientation": "{{{Text(loaded.Require("orientation"))}}}"}},
+                "position": {{{Positions(position)}}}, "orientation": "{{{Text(loaded.Require("orientation"))}}}",
+                "placement_id": {{{CanonicalJsonWriter.Write(loaded.Require("placement_id"))}}} }},
              {"sequence": 2, "type": "item_missing", "item_type": "slab", "quantity": 1}]
             """);
         var revision = PlanRevision.Derive(root, approved, events);
@@ -112,6 +115,69 @@ public static class Revisions
             "An edited request no longer equals what its parent's request and its own events",
             "produce, and any later revision would stop naming it as a parent. An event that",
             "contradicts the request is refused by name rather than applied as a best guess.");
+
+        Section("5. A box cut to measure is already cut: the replan stocks it");
+        var cut = CutRequest(reserve: true);
+        Console.WriteLine($"  cut with no reserve:    {CutSize(JsonApi.PackFromJson(CutRequest(reserve: false)))}");
+        var cutRoot = PlanRevision.Root(cut);
+        var cutPlan = JsonApi.PackFromJson(cut);
+        var cutArtifact = OperationalArtifact.Build(cut, cutPlan);
+        var box = Objects(cutPlan, "containers")[0];
+        Console.WriteLine($"  cut with a 25% reserve: {CutSize(cutPlan)}, {Number(Get(box, "made_to_measure").Require("cost_minor"))} minor units");
+        var cube = Objects(box, "placements")[0];
+        var lockEvents = JsonReader.Parse($$$"""
+            [{"sequence": 1, "type": "placement_locked", "placement": {
+                "item_type": "cube", "container_type": "machine", "container_instance": 1,
+                "position": {{{Positions(Get(cube, "position"))}}}, "orientation": "{{{Text(cube.Require("orientation"))}}}"}}]
+            """);
+        var stocked = PlanRevision.Derive(cutRoot, cutArtifact, lockEvents);
+        foreach (var container in Objects(Get(stocked, "request"), "containers"))
+        {
+            var kind = container.Contains("made_to_measure") ? "cut to measure" : $"stock, cost {Number(container.Require("cost_minor"))}";
+            Console.WriteLine($"  container {Text(container.Require("id"))}: quantity {Number(container.Require("quantity"))}, {kind}");
+        }
+        Console.WriteLine($"  the cube is locked in:       {Text(Objects(Get(stocked, "request"), "fixed_placements")[0].Require("container_type"))}");
+        var cutChain = new JsonArray([cutRoot, stocked]);
+        Console.WriteLine($"  audit without the artifact:  {Codes(PlanRevision.VerifyChain(cutChain))}");
+        Console.WriteLine($"  audit with it:               {Codes(PlanRevision.VerifyChain(cutChain, new JsonArray([JsonNull.Instance, cutArtifact])))}");
+        Say("",
+            "A cube locked in a box the machine already cut cannot ask for a new cut: the box",
+            "exists. The derived request turns it into a stock container named",
+            "`<type>@<revision>#<instance>`, at the size, price and tare the approved artifact",
+            "records, takes it from the machine's quantity, and fixes the cube inside it. New",
+            "boxes are still cut to measure. The size comes from the artifact, so the chain can",
+            "only be checked with it; without it the audit says `artifact_required`.");
+    }
+
+    /// <summary>
+    /// Two cubes for a machine that cuts boxes to measure. With the reserve, a quarter of the box
+    /// that ships is left for void fill: cut tight to the two cubes the box would be nearly full,
+    /// so the machine cuts a larger one instead.
+    /// </summary>
+    private static JsonValue CutRequest(bool reserve) => JsonReader.Parse($$$"""
+        {
+          "units": {"length": "mm"},
+          "configuration": {"effort_budget": {"max_search_nodes": 20000}, "time_limit_ms": 60000},
+          "items": [
+            {"id": "cube", "quantity": 2, "weight": "1 kg", "dimensions": {"length": "100", "width": "100", "height": "100"}}
+          ],
+          "containers": [{
+            "id": "machine", "quantity": 3, "cost_minor": 40, "tare_weight": "50",
+            "inner_dimensions": {"length": "610", "width": "610", "height": "610"},
+            "made_to_measure": {"minimum": {"length": "60", "width": "60", "height": "60"},
+                                "increment": {"length": "25", "width": "25", "height": "25"},
+                                "cost_per_square_metre_minor": 1000, "tare_per_square_metre": "500",
+                                "outer_allowance": {"length": "3", "width": "3", "height": "3"}} {{{(reserve ? ReserveField : "")}}}
+          }]
+        }
+        """);
+
+    private const string ReserveField = ", \"void_fill_reserve_ratio\": 0.25";
+
+    private static string CutSize(JsonObject plan)
+    {
+        var sides = Get(Objects(plan, "containers")[0], "inner_dimensions");
+        return string.Join(" x ", ((string[])["length", "width", "height"]).Select(axis => Text(Get(sides, axis).Require("value")))) + " mm";
     }
 
     /// <summary>Solves a request and wraps the answer as the artifact the dock works from.</summary>

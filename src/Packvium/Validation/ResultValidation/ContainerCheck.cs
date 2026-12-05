@@ -70,6 +70,10 @@ internal static class ContainerCheck
         CheckPairs(packed, entries, issues);
         var graph = SupportGraph.Build(entries);
         Stacking.CheckSupportAndLoad(entries, graph, globalSupport, issues);
+        if (spec.Deck is { } deck)
+        {
+            Stacking.CheckDeckSupport(entries, deck, globalSupport, issues);
+        }
         var loads = Stacking.PropagateLoad(entries, graph);
         Stacking.CheckStackTopLoad(entries, loads, issues);
         if (spec.MaxStackDensity is { } density)

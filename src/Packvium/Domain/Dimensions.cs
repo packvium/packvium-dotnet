@@ -56,14 +56,18 @@ public sealed record Dimensions
 
     public long MaxEdge => Math.Max(Length.Ticks, Math.Max(Width.Ticks, Height.Ticks));
 
-    public Dimensions Rotated(Rotation rotation) => rotation switch
+    /// <summary>The box a rotation turns this one into; a box ignores the signs of a signed code.</summary>
+    public Dimensions Rotated(Rotation rotation)
     {
-        Rotation.LWH => this,
-        Rotation.LHW => new(Length, Height, Width),
-        Rotation.WLH => new(Width, Length, Height),
-        Rotation.WHL => new(Width, Height, Length),
-        Rotation.HLW => new(Height, Length, Width),
-        _ => new(Height, Width, Length),
+        var (first, second, third) = rotation.SourceAxes();
+        return (first, second, third) == (0, 1, 2) ? this : new(Side(first), Side(second), Side(third));
+    }
+
+    private Length Side(int axis) => axis switch
+    {
+        0 => Length,
+        1 => Width,
+        _ => Height,
     };
 
     /// <summary>Allowed rotations with distinct rotated extents, first spelling of each kept, in order.</summary>

@@ -57,7 +57,8 @@ public static class OperatorLocks
                 locks.Add(new PlacementLock(containerIndex, itemType.Value,
                     PythonCoercion.Str(reference.Require("orientation")),
                     (PythonCoercion.Int(ticks.Require("x")), PythonCoercion.Int(ticks.Require("y")),
-                        PythonCoercion.Int(ticks.Require("z")))));
+                        PythonCoercion.Int(ticks.Require("z"))),
+                    PlanPlacementId(reference.GetPresent("placement_id"))));
             }
         }
         return locks.ToImmutable();
@@ -167,22 +168,29 @@ public static class OperatorLocks
         start < (Int128)otherStart + otherExtent && otherStart < (Int128)start + extent;
 
     /// <summary>
-    /// Every placement of the result, keyed the way a lock addresses one. The container index is
-    /// the position in the emitted list, the order the execution plan indexes. A placement
-    /// without integer ticks on all three axes cannot match a lock and is skipped.
+    /// Every placement of the result, keyed both ways a lock addresses one (<see cref="Key"/>). The
+    /// container index is the position in the emitted list, the order the execution plan indexes;
+    /// a <c>placement_id</c> names the container by id instead and is unique in a valid result, so
+    /// it finds the placement whatever order the re-solve emitted its containers in. A placement
+    /// without integer ticks on all three axes cannot match an index key and is skipped. O(P).
     /// </summary>
-    private static HashSet<(int, string, string, (long, long, long))> Placed(JsonObject result)
+    private static HashSet<LockKey> Placed(JsonObject result)
     {
-        var placed = new HashSet<(int, string, string, (long, long, long))>();
+        var placed = new HashSet<LockKey>();
         var index = 0;
         foreach (var container in Objects(result.Get("containers")))
         {
             foreach (var placement in Objects(container.Get("placements")))
             {
-                if (Ticks(OrEmpty(placement.Get("position"))) is { } ticks)
+                if (Ticks(OrEmpty(placement.Get("position"))) is not { } ticks)
                 {
-                    placed.Add((index, PythonCoercion.Str(placement.Get("item_type") ?? JsonNull.Instance),
-                        PythonCoercion.Str(placement.Get("orientation") ?? JsonNull.Instance), ticks));
+                    continue;
+                }
+                placed.Add(new LockKey(null, (index, PythonCoercion.Str(placement.Get("item_type") ?? JsonNull.Instance),
+                    PythonCoercion.Str(placement.Get("orientation") ?? JsonNull.Instance), ticks)));
+                if (placement.Get("placement_id") is JsonString identifier)
+                {
+                    placed.Add(new LockKey(identifier.Value, null));
                 }
             }
             index++;
@@ -205,8 +213,21 @@ public static class OperatorLocks
         return (axes[0], axes[1], axes[2]);
     }
 
-    private static (int, string, string, (long, long, long)) Key(PlacementLock placementLock) =>
-        (placementLock.ContainerIndex, placementLock.ItemType, placementLock.Orientation, placementLock.PositionTicks);
+    private static LockKey Key(PlacementLock placementLock) => placementLock.PlacementId is { } identifier
+        ? new LockKey(identifier, null)
+        : new LockKey(null, (placementLock.ContainerIndex, placementLock.ItemType, placementLock.Orientation,
+            placementLock.PositionTicks));
+
+    /// <summary>A plan reference's id: absent or null is none, and anything but a string never names a placement.</summary>
+    private static string? PlanPlacementId(JsonValue? value) => value switch
+    {
+        null => null,
+        JsonString text => text.Value,
+        _ => throw new ArgumentException($"{PythonRepr.Repr(value)} is not the placement id of this lock"),
+    };
+
+    /// <summary>A placement addressed by its id, or else by container index, item type, orientation and ticks.</summary>
+    private readonly record struct LockKey(string? PlacementId, (int, string, string, (long, long, long))? Address);
 
     /// <summary><c>value or {}</c>: a missing, null or empty member reads as an empty object.</summary>
     private static JsonObject OrEmpty(JsonValue? value) => value as JsonObject ?? Empty;

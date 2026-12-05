@@ -13,26 +13,37 @@ namespace Packvium.Serialization;
 public static class ResultWriter
 {
     public static JsonObject Write(PackingResult result, string lengthUnit = "mm", string weightUnit = "g",
-        bool includeAlternatives = true) => Object(
-        ("status", Text(result.Status.Value())),
-        ("feasibility", Fact(result.Feasibility)),
-        ("termination", Fact(result.Termination)),
-        ("optimality", Fact(result.Optimality)),
-        ("complete", new JsonBool(result.Complete)),
-        ("objective", Text(result.Objective)),
-        ("algorithm", Algorithm(result.Algorithm)),
-        ("summary", Object(
-            ("container_count", Integer(result.Containers.Length)),
-            ("packed_item_count", Integer(result.PackedItemCount)),
-            ("unpacked_item_count", Integer(result.Unpacked.Length)))),
-        ("score", new JsonArray([.. result.Score.Select(key => (JsonValue)Integer(key))])),
-        ("containers", new JsonArray([.. result.Containers.Select(c => (JsonValue)Container(c, lengthUnit, weightUnit))])),
-        ("unpacked_items", new JsonArray([.. result.Unpacked.Select(u => (JsonValue)Unpacked(u))])),
-        ("catalog_versions_used", new JsonArray([.. result.CatalogVersionsUsed.Cast<JsonValue>()])),
-        ("warnings", new JsonArray([.. result.Warnings.Select(warning => (JsonValue)Text(warning))])),
-        ("alternatives", new JsonArray(includeAlternatives
+        bool includeAlternatives = true)
+    {
+        var fields = new List<(string, JsonValue)>
+        {
+            ("status", Text(result.Status.Value())),
+            ("feasibility", Fact(result.Feasibility)),
+            ("termination", Fact(result.Termination)),
+            ("optimality", Fact(result.Optimality)),
+            ("complete", new JsonBool(result.Complete)),
+            ("objective", Text(result.Objective)),
+            ("algorithm", Algorithm(result.Algorithm)),
+            ("summary", Object(
+                ("container_count", Integer(result.Containers.Length)),
+                ("packed_item_count", Integer(result.PackedItemCount)),
+                ("unpacked_item_count", Integer(result.Unpacked.Length)))),
+            ("score", new JsonArray([.. result.Score.Select(key => (JsonValue)Integer(key))])),
+            ("containers", new JsonArray([.. result.Containers.Select(c => (JsonValue)Container(c, lengthUnit, weightUnit))])),
+            ("unpacked_items", new JsonArray([.. result.Unpacked.Select(u => (JsonValue)Unpacked(u))])),
+            ("catalog_versions_used", new JsonArray([.. result.CatalogVersionsUsed.Cast<JsonValue>()])),
+        };
+        // Absent unless the request declared one, so every other request keeps its bytes.
+        if (result.Currency is { } currency)
+        {
+            fields.Add(("currency", Text(currency)));
+        }
+        fields.Add(("warnings", new JsonArray([.. result.Warnings.Select(warning => (JsonValue)Text(warning))])));
+        fields.Add(("alternatives", new JsonArray(includeAlternatives
             ? [.. result.Alternatives.Select(a => (JsonValue)Write(a, lengthUnit, weightUnit, false))]
             : [])));
+        return Object([.. fields]);
+    }
 
     public static JsonObject Length(Length length, string unit) =>
         Object(("ticks", Integer(length.Ticks)), ("value", Text(length.DecimalText(unit))), ("unit", Text(unit)));
@@ -91,8 +102,8 @@ public static class ResultWriter
         {
             ("id", Text(packed.Id)),
             ("container_type", Text(container.Id)),
-            ("inner_dimensions", Dimensions(container.InnerDimensions, lengthUnit)),
-            ("outer_dimensions", Dimensions(container.OuterDimensions ?? container.InnerDimensions, lengthUnit)),
+            ("inner_dimensions", Dimensions(container.DeclaredInner, lengthUnit)),
+            ("outer_dimensions", Dimensions(container.OuterDimensions ?? container.DeclaredInner, lengthUnit)),
         };
         // Present exactly when the container conforms to its contents, so a
         // rigid container's bytes are unchanged.
@@ -140,14 +151,16 @@ public static class ResultWriter
                 ("layer_step", Length(new Length(summary.LayerStep), lengthUnit)),
                 ("count", Integer(summary.Count)))));
         }
-        fields.Add(("placements", new JsonArray([.. packed.Placements.Select(p => (JsonValue)Placement(p, lengthUnit, weightUnit))])));
+        fields.Add(("placements", new JsonArray([.. packed.Placements.Select(p => (JsonValue)Placement(p, packed.Id, lengthUnit, weightUnit))])));
         return Object([.. fields]);
     }
 
-    private static JsonObject Placement(Placement placement, string lengthUnit, string weightUnit)
+    private static JsonObject Placement(Placement placement, string containerId, string lengthUnit, string weightUnit)
     {
         List<(string, JsonValue)> fields =
         [
+            ("placement_id", Text(PlacementId.Of(containerId, placement.Position, placement.Instance.Item.Id,
+                placement.Rotation))),
             ("item_id", Text(placement.Instance.Id)),
             ("item_type", Text(placement.Instance.Item.Id)),
             ("position", Point(placement.Position, lengthUnit)),

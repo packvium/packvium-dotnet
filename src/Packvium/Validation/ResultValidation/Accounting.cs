@@ -38,6 +38,20 @@ internal static class Accounting
     }
 
     /// <summary>
+    /// The result echoes the request's currency, and states none the request did not declare. A
+    /// null is the field left out, on either side. O(1).
+    /// </summary>
+    public static void CheckCurrency(JsonValue request, JsonValue result, List<ResultIssue> issues)
+    {
+        var requested = Json.Get(request, "currency");
+        var reported = Json.Get(result, "currency");
+        if (!Json.PyEquals(reported, requested))
+        {
+            issues.Add(Issues.Of("currency_mismatch", $"reported {PyFormat.Repr(reported)}, requested {PyFormat.Repr(requested)}"));
+        }
+    }
+
+    /// <summary>
     /// Participating <c>require_container_tag</c> rules, resolved from the request alone: a second
     /// implementation of the policy resolution, so a bug shared with an engine cannot hide behind
     /// agreement with it. The latest version of each rule id in force at <c>as_of</c> wins. O(rules).

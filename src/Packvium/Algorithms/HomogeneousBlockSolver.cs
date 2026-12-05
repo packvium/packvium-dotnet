@@ -123,6 +123,7 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
     {
         if (constraints.Count > 0 || container.Obstacles.Length > 0 || container.Preloaded.Length > 0
             || container.Axles is not null || config.MinimumSupportRatio > 0 || container.IsFlatBag
+            || container.Deck is not null
             || !container.TagLimits.IsEmpty || container.MaxStackDensity is not null || container.VoidFillReserveRatio > 0)
         {
             return false;

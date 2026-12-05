@@ -172,7 +172,7 @@ public static class WeightRebalance
         var candidate = candidates[0];
         var moved = new Placement(moving.Instance, candidate.Position, candidate.Rotation, candidate.Dimensions,
             candidate.Point, candidate.EnvelopeDimensions, SupportRatio(destination.Placements, moving.Instance,
-                candidate.Point, candidate.EnvelopeDimensions));
+                candidate.Point, candidate.EnvelopeDimensions, destination.Container.Deck));
         var trial = containers.ToList();
         trial[sourceIndex] = With(source, source.Placements.RemoveAt(placementIndex));
         trial[destinationIndex] = With(destination, destination.Placements.Add(moved));
@@ -190,11 +190,11 @@ public static class WeightRebalance
 
     /// <summary>The share of the base resting on the floor or on what is already in the container.</summary>
     private static double SupportRatio(ImmutableArray<Placement> existing, ItemInstance instance, Point origin,
-        Dimensions envelope)
+        Dimensions envelope, Deck? deck)
     {
         if (origin.Z == 0)
         {
-            return 1.0;
+            return PalletOverhang.FloorSupportRatio(deck, new AxisAlignedBox(origin, envelope));
         }
         var support = DirectSupportView.For(existing, instance, new AxisAlignedBox(origin, envelope));
         return DecimalRendering.TrueDivide(support.SupportingArea, envelope.BaseArea);

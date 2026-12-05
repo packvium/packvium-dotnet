@@ -12,13 +12,21 @@ public sealed record FixedPlacement
     /// Every rule on these fields is checked where the placement sits in a request, by
     /// <see cref="Packing.Packer"/>, with the JSON path's refusal and pointer.
     /// </summary>
-    public FixedPlacement(string itemId, string containerId, Point position, Rotation rotation, long containerInstance = 1)
+    public FixedPlacement(string itemId, string containerId, Point position, Rotation rotation, long containerInstance = 1,
+        string? placementId = null)
     {
+        PlacementId = placementId;
         ItemId = itemId;
         ContainerId = containerId;
         Position = position;
         Rotation = rotation;
         ContainerInstance = containerInstance;
+    }
+
+    /// <summary>The 1.9 signature, kept so code compiled against it still binds.</summary>
+    public FixedPlacement(string itemId, string containerId, Point position, Rotation rotation, long containerInstance)
+        : this(itemId, containerId, position, rotation, containerInstance, null)
+    {
     }
 
     public string ItemId { get; }
@@ -31,6 +39,15 @@ public sealed record FixedPlacement
 
     public long ContainerInstance { get; }
 
+    /// <summary>
+    /// Optional restatement of the placement's id, as a result reports it; when given it must equal
+    /// <see cref="DerivedPlacementId"/>.
+    /// </summary>
+    public string? PlacementId { get; }
+
     /// <summary>The id the packed container holding this placement carries: <c>box#1</c>.</summary>
     public string PackedContainerId => $"{ContainerId}#{ContainerInstance}";
+
+    /// <summary>The <c>placement_id</c> its result placement carries.</summary>
+    public string DerivedPlacementId => Domain.PlacementId.Of(PackedContainerId, Position, ItemId, Rotation);
 }

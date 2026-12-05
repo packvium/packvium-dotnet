@@ -31,6 +31,29 @@ public static class CanonicalText
         return builder.Append('"').ToString();
     }
 
+    /// <summary>
+    /// <see cref="Quote"/>, except that a lone UTF-16 surrogate is written as its lowercase
+    /// <c>\udxxx</c> escape, as ECMAScript's <c>JSON.stringify</c> writes it, instead of refused:
+    /// the spelling of a caller-chosen id inside an identifier such as <c>placement_id</c>. O(n).
+    /// </summary>
+    public static string QuoteIdentifierPart(string text)
+    {
+        var builder = new StringBuilder(text.Length + 2).Append('"');
+        for (var index = 0; index < text.Length; index++)
+        {
+            var character = text[index];
+            if (char.IsHighSurrogate(character) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]))
+            {
+                builder.Append(character).Append(text[++index]);
+                continue;
+            }
+            builder.Append(char.IsSurrogate(character)
+                ? "\\u" + ((int)character).ToString("x4", CultureInfo.InvariantCulture)
+                : Escape(character));
+        }
+        return builder.Append('"').ToString();
+    }
+
     /// <summary>How a refusal quotes a string: its canonical JSON, or the reference's phrase when it has none.</summary>
     public static string Spelling(string text) => Quote(text) ?? "an unspellable value";
 

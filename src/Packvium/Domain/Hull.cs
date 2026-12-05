@@ -62,18 +62,18 @@ public static class Hull
         new Vertex(vertices.Max(v => v.X), vertices.Max(v => v.Y), vertices.Max(v => v.Z)));
 
     /// <summary>
-    /// Reorient a hull the way <see cref="Dimensions.Rotated"/> reorients its box. Odd axis
-    /// permutations flip one axis so every rotation stays proper (determinant +1) rather than
-    /// handing back the item's mirror image. The result is translated so its bounding box
-    /// starts at the origin.
+    /// Reorient a hull by one of the 24 proper rotations: <c>v'[i] = s[i] * v[src[i]]</c> with the
+    /// code's source axes and signs. A bare permutation would hand back the item's mirror image
+    /// for an odd permutation, which is why the legacy odd codes negate x and every signed code
+    /// has determinant +1. The result is translated so its bounding box starts at the origin.
     /// </summary>
     public static ImmutableArray<Vertex> Rotate(IReadOnlyList<Vertex> vertices, Rotation rotation)
     {
         var axes = rotation.SourceAxes();
-        var sign = PermutationIsOdd(axes) ? -1 : 1;
+        var signs = rotation.Signs();
         var turned = vertices
-            .Select(vertex => new Vertex(sign * Component(vertex, axes.First), Component(vertex, axes.Second),
-                Component(vertex, axes.Third)))
+            .Select(vertex => new Vertex(signs.First * Component(vertex, axes.First),
+                signs.Second * Component(vertex, axes.Second), signs.Third * Component(vertex, axes.Third)))
             .ToArray();
         var (lower, _) = BoundingExtent(turned);
         return turned.Select(vertex => vertex - lower).ToImmutableArray();
@@ -163,13 +163,6 @@ public static class Hull
         1 => vertex.Y,
         _ => vertex.Z,
     };
-
-    private static bool PermutationIsOdd((int First, int Second, int Third) axes)
-    {
-        var inversions = (axes.First > axes.Second ? 1 : 0) + (axes.First > axes.Third ? 1 : 0)
-            + (axes.Second > axes.Third ? 1 : 0);
-        return inversions % 2 == 1;
-    }
 
     private static Int128 Gcd(Int128 left, Int128 right)
     {

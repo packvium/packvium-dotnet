@@ -18,7 +18,10 @@ namespace Packvium.Algorithms;
 /// <para>
 /// The five bounds are conditional on the keys before them, in the default objective's order
 /// (unpacked count, container count, opening cost, unused volume ppm, stack height ppm);
-/// <c>lowest_cost</c> reads them as (0, 2, 1, 3, 4) and every other objective gets none. An item
+/// <c>lowest_cost</c> reads them as (0, 2, 1, 3, 4); <c>maximum_value</c>, <c>open_dimension_height</c>
+/// and <c>maximum_volume</c> each add one term for the key only they rank by (value forgone,
+/// achieved height, unpacked volume ppm); <c>shipping_cost</c> and <c>lowest_landed_cost</c> get
+/// none, because a vector compared against a score that ranks other quantities means nothing. An item
 /// that can occupy less than its box (a nesting height, a convex hull, a compressible item) drops
 /// every volume argument rather than scaling it: a bound that is sometimes wrong is not a bound.
 /// </para>
@@ -26,7 +29,7 @@ namespace Packvium.Algorithms;
 /// Computed once per pack from the request alone, over every instance it declares, fixed
 /// placements included. Instances are taken per item type with their quantity, so the cost is
 /// O(k log k + c log c) for k item types and c container types -- one sort of the types by volume,
-/// one by weight, one of the container types by cost -- with no geometry touched.
+/// one by weight, one by value, one of the container types by cost -- with no geometry touched.
 /// </para>
 /// </summary>
 public static class ObjectiveBounds
@@ -46,12 +49,31 @@ public static class ObjectiveBounds
     /// </summary>
     public static readonly Int128 MaxBoundSum = (Int128)1_000_000_000_000_000 * 1_000_000_000_000_000;
 
-    /// <summary>Where each objective that states a bound reads its keys from the default-order vector.</summary>
-    private static readonly Dictionary<string, int[]> ObjectiveOrders = new(StringComparer.Ordinal)
+    /// <summary>
+    /// Where each objective that states a bound reads its keys: a position in the default-order
+    /// vector, or the one key only that objective ranks by.
+    /// </summary>
+    private static readonly Dictionary<string, ObjectiveKey[]> ObjectiveOrders = new(StringComparer.Ordinal)
     {
-        ["default"] = [0, 1, 2, 3, 4],
-        ["lowest_cost"] = [0, 2, 1, 3, 4],
+        ["default"] = [At(0), At(1), At(2), At(3), At(4)],
+        ["lowest_cost"] = [At(0), At(2), At(1), At(3), At(4)],
+        ["maximum_value"] = [At(0), new(0, Term.ValueForgone), At(1), At(2), At(3)],
+        ["open_dimension_height"] = [At(0), new(0, Term.AchievedHeight), At(1), At(2), At(3)],
+        ["maximum_volume"] = [new(0, Term.UnpackedVolumePpm), At(0), At(1), At(2), At(3)],
     };
+
+    /// <summary>The keys only one objective ranks by, each bounded on its own.</summary>
+    private enum Term
+    {
+        Position,
+        ValueForgone,
+        AchievedHeight,
+        UnpackedVolumePpm,
+    }
+
+    private readonly record struct ObjectiveKey(int Position, Term Term = Term.Position);
+
+    private static ObjectiveKey At(int position) => new(position);
 
     /// <summary>A sum or a bound past its declared ceiling: the bound declines to answer.</summary>
     private sealed class BoundOverflowException() : Exception("the bound passes its declared ceiling");
@@ -72,12 +94,42 @@ public static class ObjectiveBounds
     public static ImmutableArray<long>? ForRequest(IReadOnlyList<Item> items, IReadOnlyList<Container> containers,
         string objective)
     {
-        if (!ObjectiveOrders.TryGetValue(objective, out var order)
-            || containers.Any(container => container.MadeToMeasure is not null))
+        if (!ObjectiveOrders.ContainsKey(objective) || containers.Any(container => container.MadeToMeasure is not null))
         {
             return null;
         }
-        return Vector(items, containers) is { } vector ? [.. order.Select(position => vector[position])] : null;
+        return ObjectiveVector(items, containers, objective)?.ToImmutableArray();
+    }
+
+    /// <summary>The bound in a covered <paramref name="objective"/>'s score order over every instance of <paramref name="items"/>.</summary>
+    internal static long[]? ObjectiveVector(IReadOnlyList<Item> items, IReadOnlyList<Container> containers,
+        string objective) =>
+        Inputs(items, containers) is { } inputs
+            ? ObjectiveVector(inputs.Volumes, items.Select(item => new Run(item.Weight.Ticks, item.Quantity)),
+                items.Select(item => new Run(item.Value ?? 0, item.Quantity)), items.Any(OccupiesLessThanItsBox),
+                inputs.Capacities, objective)
+            : null;
+
+    /// <summary>
+    /// The bound in a covered <paramref name="objective"/>'s score order over instance runs and
+    /// container capacities, or null where a ceiling withholds it: the default vector's or the
+    /// objective's own term's.
+    /// </summary>
+    internal static long[]? ObjectiveVector(IEnumerable<Run> volumeRuns, IEnumerable<Run> weightRuns,
+        IEnumerable<Run> valueRuns, bool nests, List<Capacity> capacities, string objective)
+    {
+        var volumes = Ascending(volumeRuns);
+        try
+        {
+            var vector = Compute(volumes, Ascending(weightRuns), nests, capacities);
+            return [.. ObjectiveOrders[objective].Select(key => key.Term == Term.Position
+                ? vector[key.Position]
+                : ObjectiveTerm(key.Term, volumes, valueRuns, nests, capacities, vector[0]))];
+        }
+        catch (BoundOverflowException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -125,24 +177,102 @@ public static class ObjectiveBounds
     /// <paramref name="items"/>, or null past a declared ceiling. A volume past the 128-bit range
     /// is far past it, so it withholds the bound rather than failing the pack.
     /// </summary>
-    internal static long[]? Vector(IReadOnlyList<Item> items, IReadOnlyList<Container> containers)
+    internal static long[]? Vector(IReadOnlyList<Item> items, IReadOnlyList<Container> containers) =>
+        Inputs(items, containers) is { } inputs
+            ? Vector(inputs.Volumes, items.Select(item => new Run(item.Weight.Ticks, item.Quantity)),
+                items.Any(OccupiesLessThanItsBox), inputs.Capacities)
+            : null;
+
+    /// <summary>The volume runs and container capacities, or null where a volume passes the 128-bit range.</summary>
+    private static (List<Run> Volumes, List<Capacity> Capacities)? Inputs(IReadOnlyList<Item> items,
+        IReadOnlyList<Container> containers)
     {
-        List<Run> volumes;
-        List<Capacity> capacities;
         try
         {
-            volumes = [.. items.Select(item => new Run(item.Dimensions.Volume, item.Quantity))];
-            capacities = [.. containers.Select(container => new Capacity(SupportRatio.UsableVolume(container),
-                container.InnerDimensions.Volume, container.InnerDimensions.BaseArea,
-                container.InnerDimensions.Height.Ticks, container.MaxPayload?.Ticks, container.MaxItems,
-                container.Quantity, container.CostMinor))];
+            return ([.. items.Select(item => new Run(item.Dimensions.Volume, item.Quantity))],
+                [.. containers.Select(container => new Capacity(SupportRatio.UsableVolume(container),
+                    container.InnerDimensions.Volume, container.InnerDimensions.BaseArea,
+                    container.InnerDimensions.Height.Ticks, container.MaxPayload?.Ticks, container.MaxItems,
+                    container.Quantity, container.CostMinor))]);
         }
         catch (OverflowException)
         {
             return null;
         }
-        return Vector(volumes, items.Select(item => new Run(item.Weight.Ticks, item.Quantity)),
-            items.Any(OccupiesLessThanItsBox), capacities);
+    }
+
+    /// <summary>
+    /// The bound on the one key an objective ranks by and the default does not. Each is conditional
+    /// on the keys before it: the value and height terms hold for every packing that leaves exactly
+    /// <paramref name="unpacked"/> instances behind, and the volume term leads its objective and holds
+    /// for every packing. Each needs at most the <paramref name="unpacked"/> extreme values of a sorted
+    /// run list, so the request bound stays O(k log k + c log c).
+    /// </summary>
+    private static long ObjectiveTerm(Term term, Run[] volumes, IEnumerable<Run> valueRuns, bool nests,
+        List<Capacity> capacities, long unpacked) => term switch
+    {
+        Term.ValueForgone => ValueForgoneBound(Ascending(valueRuns), unpacked),
+        Term.AchievedHeight => AchievedHeightBound(volumes, nests, unpacked, capacities),
+        _ => UnpackedVolumeBound(volumes, nests, capacities),
+    };
+
+    /// <summary>
+    /// <c>maximum_value</c>'s second key: whichever instances are left behind, their value is at
+    /// least that of the <paramref name="unpacked"/> least valuable. Values are non-negative, so the
+    /// sum only grows, and it is refused past the portable ceiling.
+    /// </summary>
+    private static long ValueForgoneBound(Run[] ascendingValues, long unpacked)
+    {
+        BigInteger total = 0;
+        var taken = (Int128)unpacked;
+        foreach (var run in ascendingValues)
+        {
+            if (taken <= 0)
+            {
+                break;
+            }
+            var used = Int128.Min(run.Count, taken);
+            total += (BigInteger)run.Value * (BigInteger)used;
+            taken -= used;
+        }
+        return total > MaxBoundValue ? throw new BoundOverflowException() : (long)total;
+    }
+
+    /// <summary>
+    /// <c>open_dimension_height</c>'s second key, the summed tops in ticks. A container holding volume
+    /// v on floor A stands at least v / A tall, because its placements are disjoint boxes inside
+    /// A x top; summed over the opened containers that is at least the placed volume over the widest
+    /// floor, and the score is an integer. The placed volume is at least everything but the
+    /// <paramref name="unpacked"/> largest. An instance that occupies less than its box breaks the
+    /// disjoint-boxes step, so the term is dropped.
+    /// </summary>
+    private static long AchievedHeightBound(Run[] volumes, bool nests, long unpacked, List<Capacity> capacities)
+    {
+        var floors = capacities.Select(capacity => capacity.Area).Where(area => area > 0).ToList();
+        if (nests || unpacked >= Count(volumes) || floors.Count == 0)
+        {
+            return 0;
+        }
+        var placed = Guard(Total(volumes)) - Largest(volumes, unpacked);
+        return GuardOutput(CeilDiv(placed, floors.Max()));
+    }
+
+    /// <summary>
+    /// <c>maximum_volume</c>'s first key: the volume no inventory can hold, as the score's own
+    /// rounded-up share of the requested volume. The packed volume is at most the summed usable
+    /// capacity, so at least the rest is left behind whatever the geometry does. Unlimited inventory
+    /// holds everything, and an instance that occupies less than its box stops nominal volumes
+    /// summing, so both give 0.
+    /// </summary>
+    private static long UnpackedVolumeBound(Run[] volumes, bool nests, List<Capacity> capacities)
+    {
+        var requested = Guard(Total(volumes));
+        var capacity = CapacityTotal(capacities.Select(c => ((Int128?)c.Usable, c.Quantity)), false);
+        if (nests || requested == 0 || capacity is not { } held)
+        {
+            return 0;
+        }
+        return (long)CeilDiv(Int128.Max(0, requested - held) * Ppm, requested);
     }
 
     /// <summary>
