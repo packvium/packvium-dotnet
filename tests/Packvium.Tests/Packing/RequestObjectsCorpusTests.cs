@@ -54,6 +54,11 @@ public sealed class RequestObjectsCorpusTests
         ["item-side-beyond-native-integers"] = SixtyFourBit,
         ["item-side-vast-mixed-fraction"] = SixtyFourBit,
         ["item-side-vast-with-a-unit-suffix"] = SixtyFourBit,
+        ["item-side-5000-digits"] = SixtyFourBit,
+        ["item-side-5000-digit-numerator"] = SixtyFourBit,
+        ["item-hull-vertices-not-list"] = "an Item's hull vertices are a sequence of points; a number is not one",
+        ["container-flat-bag-orientation"] = "the orientation defaults to flat, so a flat bag that names it cannot be "
+                                             + "told apart from one that does not",
         ["item.weight=2^63 ticks"] = SixtyFourBit,
         ["item.max_top_load=2^63 ticks"] = SixtyFourBit,
         ["container.tare_weight=2^63 ticks"] = SixtyFourBit,
@@ -149,6 +154,7 @@ public sealed class RequestObjectsCorpusTests
         ["container-access-direction-unknown"] = "an unknown direction keeps InvalidDirectionException",
         ["item-accepts-stacking-groups-entry-empty"] = "a set's index counts in code-point order",
         ["an-item-id-before-its-quantity"] = ConstructorFirst,
+        ["item-hull-33-vertices-before-a-bad-coordinate"] = ConstructorFirst,
         ["item-ids-before-containers"] = ConstructorFirst,
         ["container-ids-before-fixed-placements"] = ConstructorFirst,
         ["currency-before-configuration"] = ConstructorFirst,
@@ -176,7 +182,7 @@ public sealed class RequestObjectsCorpusTests
     };
 
     /// <summary>Pinned, so the skip set cannot grow without this line changing too.</summary>
-    private const int Skipped = 124;
+    private const int Skipped = 129;
 
     private sealed record Refusal(Exception? Error, string Stage);
 

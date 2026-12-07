@@ -40,6 +40,8 @@ internal static class Bound
         ["maximum_value"] = [L(0), new(0, Term.ValueForgone), L(1), L(2), L(3)],
         ["open_dimension_height"] = [L(0), new(0, Term.AchievedHeight), L(1), L(2), L(3)],
         ["maximum_volume"] = [new(0, Term.UnpackedVolumePpm), L(0), L(1), L(2), L(3)],
+        ["shipping_cost"] = [L(0), new(0, Term.Billed), L(1), L(3), L(4)],
+        ["lowest_landed_cost"] = [L(0), new(0, Term.Billed), L(1), L(3), L(4)],
     };
 
     private static readonly ImmutableArray<string> GapNames = ["gap_key", "absolute_gap", "relative_gap"];
@@ -54,6 +56,8 @@ internal static class Bound
         ValueForgone,
         AchievedHeight,
         UnpackedVolumePpm,
+        /// <summary>What a carrier bills: summed billed weight, or summed landed charge.</summary>
+        Billed,
     }
 
     /// <summary>One entry of an objective's order: a position in (L0..L4), or its own term.</summary>
@@ -241,9 +245,21 @@ internal static class Bound
         {
             return (null, "the request is past a declared ceiling");
         }
-        ImmutableArray<BigInteger> stated = [.. order.Select(key => key.Term == Term.Position
-            ? vector[key.Position]
-            : ObjectiveTerm(key.Term, items, inputs, vector[0]))];
+        BigInteger billed = 0;
+        if (order.Any(key => key.Term == Term.Billed))
+        {
+            if (BilledTerm(name, Json.Get(request, "configuration", Json.EmptyObject), containers, inputs, vector) is not { } term)
+            {
+                return (null, "no priceable inventory carries a packing that attains the count bound");
+            }
+            billed = term;
+        }
+        ImmutableArray<BigInteger> stated = [.. order.Select(key => key.Term switch
+        {
+            Term.Position => vector[key.Position],
+            Term.Billed => billed,
+            _ => ObjectiveTerm(key.Term, items, inputs, vector[0]),
+        })];
         if (stated.Any(value => value > MaxBoundValue))
         {
             return (null, $"the {name} key is past the portable ceiling");
@@ -296,6 +312,167 @@ internal static class Bound
             return 0;
         }
         return Exact.CeilDiv(BigInteger.Max(0, requested - usable) * PartsPerMillion.Scale, requested);
+    }
+
+    /// <summary>
+    /// The billed key of <c>shipping_cost</c> or <c>lowest_landed_cost</c>, recomputed from the
+    /// request alone, or null when no priceable inventory carries a packing that leaves exactly L0
+    /// behind. Each opened container bills at least max(tare, dimensional) -- the dimensional weight
+    /// of its declared outer size, else its declared floor and height, and 0 for a bag, whose billed
+    /// package can be smaller -- and at least its tare plus what it carries. A rate-table bracket is
+    /// reachable from a floor within it; there a container carries at most the bracket's bound less
+    /// its tare (and its max_payload), so at most the lightest-first count under that, its usable
+    /// volume and max_items. The cheapest reachable charge over the L1 containers, the cheapest
+    /// cover of the placed weight and of the placed count each bound the charge; the largest is
+    /// stated. O(c b t + c b log(c b)) for t runs and b brackets per type.
+    /// </summary>
+    private static BigInteger? BilledTerm(string objective, JsonValue configuration, Ordered<ContainerSpec> containers,
+        Inputs inputs, ImmutableArray<BigInteger> bound)
+    {
+        var divisor = Json.Get(configuration, "dimensional_weight_divisor");
+        if (divisor is JsonNull)
+        {
+            return null;
+        }
+        var billing = new ObjectiveCheck.Billing(divisor,
+            Json.Get(configuration, "dimensional_weight_length_unit", new JsonString("in")),
+            Json.Get(configuration, "dimensional_weight_weight_unit", new JsonString("lb")));
+        var (unpacked, opened) = (bound[0], bound[1]);
+        var placed = Count(inputs.Volumes) - unpacked;
+        var specs = containers.Values.ToList();
+        var floors = specs.Select(spec => BigInteger.Max(spec.TareWeight,
+            spec.FlatBag ? BigInteger.Zero : billing.DimensionalWeight(DeclaredSize(spec)))).ToList();
+        if (objective == "shipping_cost")
+        {
+            if (opened.IsZero)
+            {
+                return 0;
+            }
+            var byFloor = LeastOfInventory(floors.Zip(inputs.Types, (floor, type) => (floor, type.Quantity)), opened);
+            var byTare = LeastOfInventory(specs.Zip(inputs.Types, (spec, type) => (spec.TareWeight, type.Quantity)), opened);
+            return byFloor is { } floorSum && byTare is { } tareSum
+                ? BigInteger.Max(floorSum, tareSum + Smallest(inputs.Weights, placed))
+                : null;
+        }
+        if (opened.IsZero || placed.IsZero)
+        {
+            return 0;
+        }
+        var cheapest = new List<(BigInteger Value, BigInteger? Quantity)>();
+        var byWeight = new List<(BigInteger Cost, BigInteger Capacity, BigInteger? Quantity)>();
+        var byItems = new List<(BigInteger Cost, BigInteger Capacity, BigInteger? Quantity)>();
+        for (var index = 0; index < specs.Count; index++)
+        {
+            var (spec, type, floor) = (specs[index], inputs.Types[index], floors[index]);
+            var charges = new List<BigInteger>();
+            foreach (var (limit, charge) in ReachableBrackets(spec.RateTable, floor))
+            {
+                var carried = limit - spec.TareWeight;
+                if (spec.MaxPayload is { } payload)
+                {
+                    carried = BigInteger.Min(carried, payload);
+                }
+                var count = Fit(inputs.Weights, carried);
+                if (!inputs.Shrinks)
+                {
+                    count = BigInteger.Min(count, Fit(inputs.Volumes, type.Usable));
+                }
+                if (type.MaxItems is { } maxItems)
+                {
+                    count = BigInteger.Min(count, maxItems);
+                }
+                charges.Add(charge);
+                byWeight.Add((charge, carried, type.Quantity));
+                byItems.Add((charge, count, type.Quantity));
+            }
+            if (charges.Count > 0)
+            {
+                cheapest.Add((charges.Min(), type.Quantity));
+            }
+        }
+        BigInteger?[] terms =
+        [
+            LeastOfInventory(cheapest, opened),
+            FractionalCover(byWeight, Smallest(inputs.Weights, placed)),
+            FractionalCover(byItems, placed),
+        ];
+        return terms.Any(term => term is null) ? null : terms.Max(term => term!.Value);
+    }
+
+    /// <summary>What a carrier measures before anything is packed: the declared outer size, else the inner size, a pallet's deck under its frame height.</summary>
+    private static ImmutableArray<BigInteger> DeclaredSize(ContainerSpec spec) =>
+        spec.Outer ?? (spec.Deck is { } deck ? [deck.Length, deck.Width, spec.Inner[2]] : spec.Inner);
+
+    /// <summary>
+    /// Each rate-table bracket whose bound a container of this floor can be billed within, as
+    /// (bound in weight ticks, charge in minor units): the price floored at the minimum charge,
+    /// then the fuel surcharge rounded up. O(b).
+    /// </summary>
+    private static IEnumerable<(BigInteger Limit, BigInteger Charge)> ReachableBrackets(JsonValue table, BigInteger floor)
+    {
+        if (!Json.Truthy(table))
+        {
+            yield break;
+        }
+        var minimum = Json.PyInt(Json.Get(table, "minimum_charge_minor", new JsonInteger(0)), "minimum_charge_minor");
+        var permille = Json.PyInt(Json.Get(table, "fuel_surcharge_permille", new JsonInteger(0)), "fuel_surcharge_permille");
+        var brackets = Json.Items(Json.At(table, "weight_brackets_g"), "weight_brackets_g");
+        var prices = Json.Items(Json.At(table, "prices_minor"), "prices_minor");
+        foreach (var (grams, price) in brackets.Zip(prices))
+        {
+            var limit = Json.PyInt(grams, "bracket") * TickUnits.TicksPerGram;
+            if (floor > limit)
+            {
+                continue;
+            }
+            var basePrice = BigInteger.Max(Json.PyInt(price, "price"), minimum);
+            yield return (limit, basePrice + Exact.CeilDiv(basePrice * permille, 1000));
+        }
+    }
+
+    /// <summary>The <paramref name="count"/> smallest of {value repeated quantity}, summed; null if fewer exist. O(c log c).</summary>
+    private static BigInteger? LeastOfInventory(IEnumerable<(BigInteger Value, BigInteger? Quantity)> values, BigInteger count)
+    {
+        BigInteger total = 0;
+        foreach (var (value, quantity) in Json.StableSort([.. values], (left, right) => left.Value.CompareTo(right.Value)))
+        {
+            if (count <= 0)
+            {
+                break;
+            }
+            var taken = quantity is { } stock ? BigInteger.Min(stock, count) : count;
+            total += value * taken;
+            count -= taken;
+        }
+        return count > 0 ? null : total;
+    }
+
+    /// <summary>
+    /// The least cost covering <paramref name="need"/> from (cost, capacity, quantity) offers taken
+    /// fractionally, rounded up, or null when they cannot cover it: greedy by cost per unit is
+    /// optimal for one covering constraint. Only the last offer is taken in part, so the total is
+    /// whole offers plus one ceiling. O(m log m) for m offers.
+    /// </summary>
+    private static BigInteger? FractionalCover(List<(BigInteger Cost, BigInteger Capacity, BigInteger? Quantity)> offers,
+        BigInteger need)
+    {
+        if (need <= 0)
+        {
+            return 0;
+        }
+        var ranked = Json.StableSort([.. offers.Where(offer => offer.Capacity > 0)],
+            (left, right) => (left.Cost * right.Capacity).CompareTo(right.Cost * left.Capacity));
+        BigInteger total = 0;
+        foreach (var (cost, capacity, quantity) in ranked)
+        {
+            if (quantity is not { } stock || stock * capacity >= need)
+            {
+                return total + Exact.CeilDiv(cost * need, capacity);
+            }
+            total += cost * stock;
+            need -= capacity * stock;
+        }
+        return null;
     }
 
     /// <summary>

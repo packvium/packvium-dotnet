@@ -153,11 +153,17 @@ internal static class RequestSpecs
         {
             var outer = Json.Get(raw, "outer_dimensions");
             var machine = Json.Get(raw, "made_to_measure");
-            var flatBag = Json.Get(raw, "deformable_boundary") is not JsonNull;
+            var boundary = Json.Get(raw, "deformable_boundary");
+            var flatBag = boundary is not JsonNull;
+            var standing = flatBag && Json.Get(boundary, "orientation") is JsonString { Value: "standing" };
             var obstacles = Obstacles(raw, unit);
             var axles = Axles(raw, unit);
-            var (inner, deck) = FrameAndDeck(TickUnits.Dimensions(Json.At(raw, "inner_dimensions"), unit),
-                Json.Get(raw, "pallet_overhang_limit"), unit);
+            var declared = TickUnits.Dimensions(Json.At(raw, "inner_dimensions"), unit);
+            if (standing)
+            {
+                declared = [declared[1], declared[2], declared[0]];
+            }
+            var (inner, deck) = FrameAndDeck(declared, Json.Get(raw, "pallet_overhang_limit"), unit);
             var spec = new ContainerSpec
             {
                 Obstacles = obstacles,
@@ -177,7 +183,9 @@ internal static class RequestSpecs
                 MaxStackDensity = Measured(raw, "max_stack_density", "g", TickUnits.Weight),
                 RateTable = Json.Get(raw, "rate_table"),
                 FlatBag = flatBag,
-                SideGusset = SideGusset(Json.Get(raw, "deformable_boundary"), unit),
+                SideGusset = Gusset(boundary, "side_gusset_depth", unit),
+                BottomGusset = Gusset(boundary, "bottom_gusset_depth", unit),
+                Standing = standing,
                 ReportsAchievedExtent = flatBag || machine is not JsonNull || deck is not null,
                 MadeToMeasure = machine is JsonNull ? null : Machine(machine, unit),
                 Deck = deck,
@@ -187,9 +195,9 @@ internal static class RequestSpecs
         return containers;
     }
 
-    /// <summary>A gusseted bag's side gusset depth in ticks, else 0.</summary>
-    private static BigInteger SideGusset(JsonValue boundary, string unit) =>
-        boundary is JsonNull || Json.Get(boundary, "side_gusset_depth") is var depth && depth is JsonNull
+    /// <summary>A gusseted bag's side or bottom gusset depth in ticks, else 0.</summary>
+    private static BigInteger Gusset(JsonValue boundary, string name, string unit) =>
+        boundary is JsonNull || Json.Get(boundary, name) is var depth && depth is JsonNull
             ? BigInteger.Zero
             : TickUnits.ToTicks(depth, unit, TickUnits.Length);
 

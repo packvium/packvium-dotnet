@@ -68,13 +68,12 @@ public static class IndependentSolutionValidator
         return new ValidationReport(issues.Count == 0, [.. issues]);
     }
 
-    /// <summary>The girth rule over the envelopes alone; the frame is checked per placement.</summary>
-    private static bool BagAdmits(PackedContainer packed)
-    {
-        var extent = FlatBag.ExtentOf(packed.Placements.Select(placement => placement.EnvelopeBox));
-        return FlatBag.GirthAdmits(packed.Container.InnerDimensions, extent.Length, extent.Width, extent.Height,
-            packed.Container.SideGussetTicks);
-    }
+    /// <summary>
+    /// The girth rule over the envelopes alone, widened by a side gusset and lengthened by a bottom
+    /// one, flat or standing; the frame is checked per placement.
+    /// </summary>
+    private static bool BagAdmits(PackedContainer packed) =>
+        packed.Container.Girth!.Value.Admits(FlatBag.ExtentOf(packed.Placements.Select(placement => placement.EnvelopeBox)));
 
     /// <summary>
     /// A box larger than the tight cut is admitted when the tight box breaks the void-fill reserve

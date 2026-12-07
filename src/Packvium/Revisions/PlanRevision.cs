@@ -289,14 +289,25 @@ public static class PlanRevision
             .With("quantity", new JsonInteger(1))
             .With("inner_dimensions", TickBox(inner.Select(side => (System.Numerics.BigInteger)side).ToArray()))
             .With("outer_dimensions", TickBox(outer))
-            .With("cost_minor", new JsonInteger(StockInteger(machine.Get("cost_minor"), "cost_minor")
-                                                + MadeToMeasure.PerSquareMetre(price, area)))
+            .With("cost_minor", new JsonInteger(SafeCost(StockInteger(machine.Get("cost_minor"), "cost_minor")
+                                                         + MadeToMeasure.PerSquareMetre(price, area))))
             .With("tare_weight", Object(
                 ("value", new JsonString((declaredTare + MadeToMeasure.PerSquareMetre(tareRate, area))
                     .ToString(System.Globalization.CultureInfo.InvariantCulture))),
                 ("unit", new JsonString("ticks"))));
         return box;
     }
+
+    /// <summary>
+    /// The exact cost, or a refusal in the wording of the admission rule: a cut box larger than its
+    /// machine's own declared size can pass 2^53 - 1, which a JSON reader cannot hold exactly.
+    /// </summary>
+    private static System.Numerics.BigInteger SafeCost(System.Numerics.BigInteger cost) =>
+        cost <= CanonicalJsonWriter.MaxExactMagnitude
+            ? cost
+            : throw new PlanRevisionException("invalid_revision",
+                "a made-to-measure container's cost_per_square_metre_minor prices the largest box above "
+                + CanonicalJsonWriter.MaxExactMagnitude.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     private static long ReadMeasure(Func<long> read, string name)
     {

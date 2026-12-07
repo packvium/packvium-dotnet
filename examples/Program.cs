@@ -16,6 +16,8 @@ public static class Program
     public static IReadOnlyDictionary<string, Action> Examples { get; } = new Dictionary<string, Action>(StringComparer.Ordinal)
     {
         ["basic"] = Basic.Run,
+        ["checkout"] = Checkout.Run,
+        ["fulfilment"] = Fulfilment.Run,
         ["objectives"] = Objectives.Run,
         ["constraints"] = Constraints.Run,
         ["units"] = Units.Run,

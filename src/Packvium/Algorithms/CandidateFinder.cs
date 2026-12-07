@@ -83,10 +83,12 @@ public static class CandidateFinder
         }
         var inner = container.InnerDimensions;
         var (limitX, limitY, limitZ) = (inner.Length.Ticks, inner.Width.Ticks, inner.Height.Ticks);
-        // A flat bag also needs a + c <= L and b + c <= W + G over the running extents grown by
-        // the candidate: O(1), and the extents only grow, so no admitted verdict flips.
-        var bag = container.IsFlatBag;
-        var girthY = limitY + container.SideGussetTicks;
+        // A bag also needs both loops of film round the running extents grown by the candidate:
+        // lying flat 2(a + c) <= 2L + K and b + c <= W + G, standing 2(b + c) <= 2L + K and
+        // a + b <= W + G. O(1), and the extents only grow, so no admitted verdict flips. Both
+        // limits are summed once per call.
+        var girth = container.Girth;
+        var bag = girth is not null;
         var (bagX, bagY, bagZ) = (state.MaxX, state.MaxY, state.MaxZ);
         var clearance = config.Clearance.Ticks;
         var forms = Forms(item, config, clearance);
@@ -134,8 +136,7 @@ public static class CandidateFinder
                 }
                 if (bag)
                 {
-                    var thickness = Math.Max(z2, bagZ);
-                    if (Math.Max(x2, bagX) + thickness > limitX || Math.Max(y2, bagY) + thickness > girthY)
+                    if (!girth!.Value.Admits(new Triple(Math.Max(x2, bagX), Math.Max(y2, bagY), Math.Max(z2, bagZ))))
                     {
                         continue;
                     }

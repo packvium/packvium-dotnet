@@ -43,6 +43,29 @@ internal static class RequestFieldRules
         }
     }
 
+    /// <summary>
+    /// The dearest bracket's landed cost, minimum charge and fuel surcharge included, held to
+    /// 2^53 - 1 minor units: the same arithmetic as <see cref="RateTable.ChargeMinorOrNull"/>, so
+    /// no bracket the table can bill passes it. Computed exactly, so a surcharge product past 64
+    /// bits is refused rather than wrapped. A table with no prices is left to the other rules.
+    /// O(prices).
+    /// </summary>
+    public static void TopBracketLanded(System.Collections.Generic.IReadOnlyCollection<long> prices, long minimumCharge,
+        long surchargePermille, string where)
+    {
+        if (prices.Count == 0)
+        {
+            return;
+        }
+        var basePrice = (System.Numerics.BigInteger)Math.Max(prices.Max(), minimumCharge);
+        var surcharge = (basePrice * surchargePermille + 999) / 1000;
+        if (basePrice + surcharge > MaxExactMagnitude)
+        {
+            throw new InvalidRequestException("above_maximum", where,
+                $"must price its top bracket at most {MaxExactMagnitude} minor units with the fuel surcharge");
+        }
+    }
+
     /// <summary>The widened frame a pallet is packed in, held to the same ceiling as any box.</summary>
     public static void PalletFrame(Triple inner, long overhangX, long overhangY, string field) =>
         AdmissionCeiling.BoxTicks(new Triple(inner[0] + 2 * overhangX, inner[1] + 2 * overhangY, inner[2]), field);

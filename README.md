@@ -9,14 +9,14 @@ return identical results at the same version; Rust and JavaScript return a valid
 above the objective floor. Every release is checked against the reference engine, the Python
 package `packvium`, byte for byte.
 
-> **Version 1.10.0.** This release corresponds to Packvium 1.10.0 in the other languages, and
-> it was checked against the 1.10.0 conformance corpus: every packing request, every commerce case,
+> **Version 1.11.0.** This release corresponds to Packvium 1.11.0 in the other languages, and
+> it was checked against the 1.11.0 conformance corpus: every packing request, every commerce case,
 > every execution plan, every operator-lock scenario, every operational-artifact case, every
 > malformed-request case, every plan-revision case, every case that pins the
 > unsupported-placements warning or an unpacked reason, every objective-bound case, and every
 > result-validation case.
 > Field names, status codes and the objective vector stay the same for all of 1.x.
-> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.10.0/docs/GUARANTEES.md)
+> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.11.0/docs/GUARANTEES.md)
 > before relying on a result.
 
 ## Contents
@@ -50,7 +50,7 @@ package `packvium`, byte for byte.
 ## Install
 
 ```bash
-dotnet add package Packvium --version 1.10.0
+dotnet add package Packvium --version 1.11.0
 ```
 
 The package targets **.NET 8** (`net8.0`) and **.NET 10** (`net10.0`), and has no runtime
@@ -155,7 +155,65 @@ past 2^53 - 1 must be written as a string. A side of zero is `invalid_value`, `m
 cut-to-measure sizes keep their own rules, and `outer_allowance` may be zero. An obstacle box, or one of its
 `additional_boxes`, that does not lie inside its container is refused at that box's pointer as
 `lies outside inner_dimensions`; a null `origin` or coordinate is zero and a null
-`additional_boxes` is empty. Inside the ceilings, areas, volumes and moments are exact.
+`additional_boxes` is empty. Inside the ceilings, areas, volumes and moments are exact. A
+convex hull lists at most 32 `hull_vertices` (`above_maximum`, `must have at most 32 vertices`).
+
+Every measure is read by one grammar, the same in every engine: an optional sign, ASCII digits,
+an optional fractional part with a digit on each side of the point, a fraction `n/d` or a mixed
+number `w n/d`, then an optional unit. Leading zeros are fine; an exponent (`1e3`), an underscore
+(`1_000`), a bare `.5` or `5.`, `nan`, `inf` and digits outside ASCII are `wrong_type`, whatever
+.NET's own number parser would accept. `Length.Parse` and `Weight.Parse` follow the same rule
+and throw `UnitRefusal`:
+
+```csharp
+using Packvium.Units;
+
+foreach (var text in new[] { "12 3/8 in", "+5 mm", "0012.50 cm", "1e3 mm", ".5 in" })
+{
+    try
+    {
+        Console.WriteLine($"\"{text}\": {Length.Parse(text).Ticks} ticks");
+    }
+    catch (UnitRefusal refusal)
+    {
+        Console.WriteLine($"\"{text}\": {refusal.Reason}, {refusal.Message}");
+    }
+}
+// "12 3/8 in": 5029200 ticks
+// "+5 mm": 80000 ticks
+// "0012.50 cm": 2000000 ticks
+// "1e3 mm": wrong_type, invalid decimal or fraction: 1e3
+// ".5 in": wrong_type, invalid decimal or fraction: .5
+```
+
+Money has one ceiling too, 2^53 - 1 minor units, the largest integer every binding holds
+exactly. A `rate_table` whose top bracket, at the larger of its price and the minimum charge
+with the fuel surcharge rounded up, passes it is refused as `above_maximum` at the rate table,
+on the JSON path and on objects. A commerce quote refuses the first amount past it instead of
+answering, and a plan revision refuses a box already cut to measure that its machine would price
+past it:
+
+```csharp
+using Packvium.Domain;
+using Packvium.Serialization;
+
+try
+{
+    JsonApi.PackFromJson(JsonReader.Parse("""
+        {"configuration": {"objective": "lowest_landed_cost", "dimensional_weight_divisor": 5000},
+         "items": [{"id": "box", "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+         "containers": [{"id": "carton", "inner_dimensions": {"length": "100", "width": "100", "height": "100"},
+                         "rate_table": {"weight_brackets_g": [1000], "prices_minor": [9007199254740000],
+                                        "fuel_surcharge_permille": 100}}]}
+        """));
+}
+catch (InvalidRequestException refusal)
+{
+    Console.WriteLine($"{refusal.Reason} {refusal.Field}");   // above_maximum /containers/0/rate_table
+    Console.WriteLine(refusal.Message);
+    // invalid_request: /containers/0/rate_table: must price its top bracket at most 9007199254740991 minor units with the fuel surcharge
+}
+```
 
 Every closed vocabulary of the schema is refused as `not_allowed` at its pointer: rotations,
 `shape_type`, `ground_contact_rule`, `configuration.solvers`, the output and dimensional-weight
@@ -318,9 +376,8 @@ var restricted = new Packer(PackingConfig.Balanced(timeLimitMs: 60_000),
 
 ## Optimality: the lower bound and the gap
 
-Under every objective but the two priced by billed weight (`shipping_cost` and
-`lowest_landed_cost`), every packed result, and every entry of its `alternatives`, states a lower
-bound on its score in `optimality.lower_bound`: in the result's
+Every packed result, and every entry of its `alternatives`, states a lower bound on its score
+in `optimality.lower_bound`: in the result's
 own score order, the least score any packing that obeys the request's rules can have. It is
 worked out from the request alone (counts, volumes, weights, payloads, item limits, inventory
 and costs, with the geometry relaxed away), once per pack and before any solver runs, over
@@ -339,10 +396,17 @@ clock.
   objectives do not: the least value left behind, the least summed height of the load, and the
   least share of the requested volume left behind. Their bound states that key too, in the
   objective's own score order.
-- The bound is **withheld**, and the result carries only `optimality.code`, for the two
-  billed-weight objectives, a custom `ISolutionScorer`, a request with a made-to-measure container, or one whose
-  sums pass the bound's declared ceiling, and on an `infeasible` or `invalid_result` answer. The
-  pack still answers.
+- `shipping_cost` and `lowest_landed_cost` rank by what a carrier bills: the summed billed
+  weight, and the summed landed charge from each container's `rate_table`. Their bound reads the
+  request's `dimensional_weight_divisor` and units: every opened container bills at least the
+  larger of its tare and its declared size's dimensional weight (0 for a bag, whose package can
+  be smaller), and at least its tare plus what it carries; a rate-table bracket is reachable only
+  from a weight within it.
+- The bound is **withheld**, and the result carries only `optimality.code`, for a custom
+  `ISolutionScorer`, a request with a made-to-measure container, one whose sums pass the bound's
+  declared ceiling, a billed objective whose inventory cannot carry, at a price it lists, a
+  packing that leaves no more behind than the bound, and on an `infeasible` or `invalid_result`
+  answer. The pack still answers.
 
 ```csharp
 using Packvium.Serialization;
@@ -399,6 +463,28 @@ var stated = byVolume.Optimality.Attributes.ToDictionary(attribute => attribute.
 Console.WriteLine($"{byVolume.Status.Value()} {byVolume.Optimality.Code} [{string.Join(", ", (ImmutableArray<long>)stated["lower_bound"])}]");
 // optimal proven_optimal [0, 0, 1, 0, 882400]
 ```
+
+Under `shipping_cost` the second key is billed weight in ticks. Four books in a 30 x 20 x 20 cm
+carton bill on its dimensional weight, 2.4 kg at a divisor of 5000, more than the 2.15 kg of
+tare and books, so the bound meets the score there and the gap lies in the stack height:
+
+```csharp
+using Packvium.Serialization;
+
+var result = JsonApi.PackFromJson(JsonReader.Parse("""
+    {"units": {"length": "cm"},
+     "configuration": {"objective": "shipping_cost", "dimensional_weight_divisor": 5000,
+                       "dimensional_weight_length_unit": "cm", "dimensional_weight_weight_unit": "kg"},
+     "items": [{"id": "book", "quantity": 4, "weight": "500 g", "dimensions": {"length": "20", "width": "15", "height": "4"}}],
+     "containers": [{"id": "carton", "tare_weight": "150 g", "inner_dimensions": {"length": "30", "width": "20", "height": "20"}}]}
+    """));
+Console.WriteLine(PythonJson.Dumps(result.Require("score"), sortKeys: true));        // [0,19200000000,1,600000,1000000]
+Console.WriteLine(PythonJson.Dumps(result.Require("optimality"), sortKeys: true));
+// {"absolute_gap":600000,"code":"not_proven","gap_key":4,"lower_bound":[0,19200000000,1,600000,400000],"relative_gap":{"denominator":400000,"numerator":600000}}
+```
+
+On objects, `ObjectiveBounds.ForRequest(items, containers, objective, config)` gives the same
+bound; its 1.10 overload without the configuration states none for the two billed objectives.
 
 ## Boxes cut to measure, flat bags and stacking groups
 
@@ -466,6 +552,40 @@ var thinBooks = new Item("book", Dimensions.Mm("200", "100", "20"), Weight.Parse
     allowedRotations: [Rotation.LWH]);
 var bagged = new Packer(new PackingConfig(SolverProfile.Fast, 60_000)).Pack([thinBooks], [pouch]);
 Console.WriteLine($"{bagged.Containers[0].Placements.Length} books in the pouch");   // 3 books in the pouch
+```
+
+A gusseted bag may have a **bottom gusset** too (`bottomGussetDepth`, or `"bottom_gusset_depth"`),
+one panel of depth K folded into its closed end, at most twice the flat length. It lengthens the
+loop of film along the bag, so the length rule becomes 2(length + thickness) at most 2L + K.
+Either depth may be given alone; a bag with neither is refused at `side_gusset_depth` as before.
+A bag with a bottom gusset may also **stand** on it (`bagOrientation: FlatBag.Standing`, or
+`"orientation": "standing"`): it is then packed upright in a W x H x L frame (its flat width
+across, its thickness deep, its flat length tall), and the two loops are 2(depth + height) at
+most 2L + K and width plus depth at most W + G. `Container.Girth` gives the two loops of the
+frame a container is packed in. A 150 x 80 x 60 mm box is too long for a 200 x 150 mm mailer,
+fits once a 60 mm bottom gusset is folded in, and stands 150 mm tall in the same bag standing:
+
+```csharp
+var box = new Item("box", Dimensions.Mm("150", "80", "60"), Weight.Parse("400 g"));
+var plain = new Container("plain", Dimensions.Mm("200", "150", "100"), deformableBoundary: FlatBag.Kind);
+var gusseted = new Container("gusseted", Dimensions.Mm("200", "150", "100"), deformableBoundary: FlatBag.GussetedBag,
+    bottomGussetDepth: Length.Mm("60"));
+var standing = new Container("standing", Dimensions.Mm("200", "150", "100"), deformableBoundary: FlatBag.GussetedBag,
+    bottomGussetDepth: Length.Mm("60"), bagOrientation: FlatBag.Standing);
+foreach (var bag in new[] { plain, gusseted, standing })
+{
+    var packed = new Packer(new PackingConfig(SolverProfile.Fast, 60_000)).Pack([box], [bag]);
+    if (packed.Containers.IsEmpty)
+    {
+        Console.WriteLine($"{bag.Id}: {packed.Unpacked[0].Reason}");
+        continue;
+    }
+    var size = packed.Containers[0].AchievedDimensions!;
+    Console.WriteLine($"{bag.Id}: {size.Length.Ticks / Length.TicksPerMm} x {size.Width.Ticks / Length.TicksPerMm} x {size.Height.Ticks / Length.TicksPerMm} mm");
+}
+// plain: no_compatible_container_dimensions
+// gusseted: 150 x 80 x 60 mm
+// standing: 60 x 80 x 150 mm
 ```
 
 **Stacking groups** say which items may rest directly on which: `stackingGroup` names an
@@ -890,7 +1010,7 @@ on standard output. `validate` takes `{"request", "result"}` pairs of JSON text 
 
 ## Examples
 
-[`examples/`](https://github.com/packvium/packvium-dotnet/tree/main/examples) has nineteen
+[`examples/`](https://github.com/packvium/packvium-dotnet/tree/main/examples) has twenty-one
 examples, one file each, that you can read from top to bottom. Run one by name, or all of
 them in turn:
 
@@ -900,13 +1020,15 @@ dotnet run --project examples
 ```
 
 New here? Read `Basic.cs`, then `Objectives.cs`, which between them cover what most callers
-need. `Units.cs` and `Serialization.cs` explain the two design choices that surprise people.
+need, and `Checkout.cs` shows the same call inside a project. `Units.cs` and `Serialization.cs` explain the two design choices that surprise people.
 `Extensions.cs` comes late on purpose: reach for it only after the fields in `Constraints.cs`
 have failed you.
 
 | File | Run it with | What it shows |
 | --- | --- | --- |
 | [`Basic.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Basic.cs) | `-- basic` | The smallest useful call: items go in, placements come out. |
+| [`Checkout.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Checkout.cs) | `-- checkout` | A shop's checkout: a cart mapped onto a request and the parcels read back, with the cheapest cartons chosen. Two methods hold everything Packvium-specific. |
+| [`Fulfilment.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Fulfilment.cs) | `-- fulfilment` | An order from paid to labelled: a policy rule picks the service, the order is packed under its constraints, `ResultValidation.Validate` checks the plan, and each parcel is priced from a pinned tariff. |
 | [`Objectives.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Objectives.cs) | `-- objectives` | Six of the seven objectives (all but `maximum_volume`), on loads where they choose differently, including the rate card that makes the heavier shipment the cheaper one, a rate card's `currency`, and the lower bound that proves the value left behind is the least possible. |
 | [`Constraints.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Constraints.cs) | `-- constraints` | Upright-only, floor-only, non-stackable, top-load limits and tags that keep two items apart, plus how to read why an item was refused, and a crate allowed past the pallet deck by `pallet_overhang_limit`. |
 | [`Units.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Units.cs) | `-- units` | Why there are no floats: fractional inches, exact ticks, and the one tick between a fit and a refusal. |
@@ -952,20 +1074,20 @@ The same input and seed always give the same result, on every machine and every 
 ## Guarantees
 
 The guarantees are the same as in every Packvium engine, and
-[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.10.0/docs/GUARANTEES.md)
+[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.11.0/docs/GUARANTEES.md)
 states them. Every release of this package is checked against the shared Packvium conformance
 corpus for that version, which lives outside this repository:
 
-- **Packing.** All 486 packing requests with a recorded answer give the reference engine's
-  result byte for byte in canonical form, the optimality bound and gap included, and all 19
+- **Packing.** All 488 packing requests with a recorded answer give the reference engine's
+  result byte for byte in canonical form, the optimality bound and gap included, and all 20
   requests that must be refused are refused with the expected message. Every case of the shared
   objective-bound and nested-beam scenes gives its answer.
-- **Everything built from a result.** The execution plan of every one of those 486 results,
-  all 511 operational-artifact cases (JSON, CSV and HTML, or the expected error code), all 152
+- **Everything built from a result.** The execution plan of every one of those 488 results,
+  all 513 operational-artifact cases (JSON, CSV and HTML, or the expected error code), all 152
   plan-revision cases and all six operator-lock cases give the reference engine's bytes.
-- **Requests and commerce.** All 382 malformed requests are refused with the reference engine's
+- **Requests and commerce.** All 410 malformed requests are refused with the reference engine's
   code, reason, field and message, built as JSON and, wherever objects can hold them, as
-  objects, and all 76 commerce cases give its answer.
+  objects, and all 81 commerce cases give its answer.
 - **Warnings and reasons.** The 3 cases that pin the unsupported-placements warning and the 12
   that pin an unpacked reason give the expected warning and reasons.
 - **Result validation.** `ResultValidation.Validate` gives the reference validator's issues, or
@@ -997,7 +1119,7 @@ conformance corpus reaches:
 ## Versioning
 
 The package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and each
-version matches the Packvium release of the same number: 1.10.0 here passes the 1.10.0
+version matches the Packvium release of the same number: 1.11.0 here passes the 1.11.0
 conformance corpus. The request and result formats, status codes and the objective vector are
 frozen for all of 1.x. What changed in each release is in the
 [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md).

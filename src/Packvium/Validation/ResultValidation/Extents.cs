@@ -60,8 +60,28 @@ internal static class Extents
         {
             return false;
         }
-        return !container.FlatBag
-               || (size[0] + size[2] <= container.Inner[0] && size[1] + size[2] <= container.Inner[1] + container.SideGusset);
+        return !container.FlatBag || GirthBreach(container, size[0], size[1], size[2]) is null;
+    }
+
+    /// <summary>
+    /// How a bag's package of extents (a, b, c) breaks a loop of film, or null. Lying flat on an
+    /// L x W bag: 2(a + c) &lt;= 2L + K and b + c &lt;= W + G. Standing in its W x H x L frame:
+    /// 2(b + c) &lt;= 2L + K and a + b &lt;= W + G. G and K are the side and bottom gussets, 0 where
+    /// none is declared.
+    /// </summary>
+    private static string? GirthBreach(ContainerSpec spec, BigInteger a, BigInteger b, BigInteger c)
+    {
+        var (length, width) = spec.Standing ? (spec.Inner[2], spec.Inner[0]) : (spec.Inner[0], spec.Inner[1]);
+        var (along, across) = spec.Standing ? (b + c, a + b) : (a + c, b + c);
+        if (2 * along <= 2 * length + spec.BottomGusset && across <= width + spec.SideGusset)
+        {
+            return null;
+        }
+        var sums = spec.Standing
+            ? $"b + c = {b + c}, a + b = {a + b}, standing, length {length}, width {width}"
+            : $"a + c = {a + c}, b + c = {b + c}, flat size {length} x {width}";
+        return sums + (spec.SideGusset.IsZero ? string.Empty : $", side gusset {spec.SideGusset}")
+               + (spec.BottomGusset.IsZero ? string.Empty : $", bottom gusset {spec.BottomGusset}");
     }
 
     /// <summary>The deck grown by the overhang the placements use past each of its edges. O(placements).</summary>
@@ -123,12 +143,9 @@ internal static class Extents
             issues.Add(Issues.Of("achieved_dimensions_mismatch",
                 $"{PackedId(packed)}: reported {PyFormat.OptionalTuple(stated)}, computed {PyFormat.IntTuple(extent)}"));
         }
-        var (girthA, girthB) = (extent[0] + extent[2], extent[1] + extent[2]);
-        if (spec.FlatBag && (girthA > spec.Inner[0] || girthB > spec.Inner[1] + spec.SideGusset))
+        if (spec.FlatBag && GirthBreach(spec, extent[0], extent[1], extent[2]) is { } breach)
         {
-            var gusset = spec.SideGusset.IsZero ? string.Empty : $", side gusset {spec.SideGusset}";
-            issues.Add(Issues.Of("bag_girth_exceeded",
-                $"{PackedId(packed)}: a + c = {girthA}, b + c = {girthB}, flat size {spec.Inner[0]} x {spec.Inner[1]}{gusset}"));
+            issues.Add(Issues.Of("bag_girth_exceeded", $"{PackedId(packed)}: {breach}"));
         }
     }
 

@@ -23,6 +23,12 @@ public static class Hull
     /// <summary>Smallest number of vertices that can enclose a volume.</summary>
     public const int MinimumHullVertices = 4;
 
+    /// <summary>
+    /// Most vertices an item's hull may list. Refused before any per-vertex work, so a request
+    /// cannot make the hull checks cost what it chooses.
+    /// </summary>
+    public const int MaximumHullVertices = 32;
+
     /// <summary>Largest absolute vertex coordinate a hull may carry, in ticks (6.25 m), shared with every engine.</summary>
     public const long MaxCoordinate = 100_000_000;
 

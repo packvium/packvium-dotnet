@@ -192,6 +192,7 @@ public static class RequestRules
         Optional(item, "allowed_rotations", where, (value, field) => AllowedRotations(value, field, item));
         Optional(item, "ground_contact_rule", where, (value, field) => OneOf(value, field, GroundContactRuleNames));
         Optional(item, "shape_type", where, (value, field) => OneOf(value, field, ShapeTypeNames));
+        Optional(item, "hull_vertices", where, HullVertexCount);
         foreach (var name in ItemBooleans)
         {
             Optional(item, name, where, Boolean);
@@ -219,6 +220,15 @@ public static class RequestRules
         {
             RequestFieldRules.RefuseOrientation((values.Items[index] as JsonString)?.Value, hull, where + JsonPointer.Of(index),
                 (reason, field, detail) => new InvalidRequestException(reason, field, detail));
+        }
+    }
+
+    /// <summary>Only the count: the cap exists so no per-vertex work runs on an oversized hull. O(1).</summary>
+    private static void HullVertexCount(JsonValue raw, string field)
+    {
+        if (RequireList(raw, field).Items.Length > Hull.MaximumHullVertices)
+        {
+            throw new InvalidRequestException("above_maximum", field, $"must have at most {Hull.MaximumHullVertices} vertices");
         }
     }
 
@@ -313,14 +323,19 @@ public static class RequestRules
 
     private static readonly HashSet<string> DeformableBoundaryFields = new(["kind"], StringComparer.Ordinal);
 
-    private static readonly HashSet<string> GussetedBagFields = new(["kind", "side_gusset_depth"], StringComparer.Ordinal);
+    /// <summary>The keys a gusseted bag's boundary may carry: the side gusset (1.10), the bottom gusset and orientation (1.11).</summary>
+    private static readonly HashSet<string> GussetedBagFields =
+        new(["bottom_gusset_depth", "kind", "orientation", "side_gusset_depth"], StringComparer.Ordinal);
 
     /// <summary>Every key the request schema's <c>made_to_measure</c> declares; it sets <c>additionalProperties: false</c>.</summary>
     private static readonly HashSet<string> MadeToMeasureFields = new(
         ["cost_per_square_metre_minor", "increment", "minimum", "outer_allowance", "tare_per_square_metre"],
         StringComparer.Ordinal);
 
-    /// <summary>The boundary object top to bottom -- kind, unknown keys, the gusset -- then the container fields a bag refuses. O(1).</summary>
+    /// <summary>
+    /// The boundary object top to bottom -- kind, unknown keys, the gussets, the orientation --
+    /// then the container fields a bag refuses. O(1).
+    /// </summary>
     private static void DeformableBoundary(JsonObject container, JsonValue raw, string field, string where, string unit)
     {
         var boundary = RequireObject(raw, field);
@@ -330,8 +345,7 @@ public static class RequestRules
         KnownFields(boundary, field, gusseted ? GussetedBagFields : DeformableBoundaryFields);
         if (gusseted)
         {
-            SideGussetDepth(container, Required(boundary, "side_gusset_depth", field),
-                field + JsonPointer.Of("side_gusset_depth"), unit);
+            GussetedBag(container, boundary, field, unit);
         }
         foreach (var name in BagExclusions)
         {
@@ -343,17 +357,52 @@ public static class RequestRules
         }
     }
 
-    /// <summary>A length, positive once read in ticks, and no deeper than the bag's inner width. O(1).</summary>
-    private static void SideGussetDepth(JsonObject container, JsonValue value, string field, string unit)
+    /// <summary>
+    /// The side gusset, then the bottom one, each a positive length within its fold; with neither,
+    /// the side gusset is reported missing as in 1.10. Then the orientation, and a standing bag's
+    /// bottom gusset. O(1).
+    /// </summary>
+    private static void GussetedBag(JsonObject container, JsonObject boundary, string field, string unit)
+    {
+        var side = boundary.GetPresent("side_gusset_depth");
+        var bottom = boundary.GetPresent("bottom_gusset_depth");
+        if (side is null && bottom is null)
+        {
+            Required(boundary, "side_gusset_depth", field);
+        }
+        var inner = Ticks(container.Require("inner_dimensions"), unit);
+        if (side is not null)
+        {
+            GussetDepth(side, field + JsonPointer.Of("side_gusset_depth"), inner[1], "exceeds inner_dimensions width", unit);
+        }
+        if (bottom is not null)
+        {
+            GussetDepth(bottom, field + JsonPointer.Of("bottom_gusset_depth"), 2 * inner[0],
+                "exceeds twice inner_dimensions length", unit);
+        }
+        if (boundary.GetPresent("orientation") is not { } orientation)
+        {
+            return;
+        }
+        OneOf(orientation, field + JsonPointer.Of("orientation"), BagOrientations);
+        if (orientation is JsonString { Value: FlatBag.Standing } && bottom is null)
+        {
+            throw new InvalidRequestException("missing_field", field + JsonPointer.Of("bottom_gusset_depth"),
+                "is required when orientation is standing");
+        }
+    }
+
+    /// <summary>A length, positive once read in ticks, and no deeper than its fold allows. O(1).</summary>
+    private static void GussetDepth(JsonValue value, string field, long deepest, string tooDeep, string unit)
     {
         var depth = Measure(value, field, Kind.Length, unit);
         if (depth == 0)
         {
             throw new InvalidRequestException("invalid_value", field, "must be positive");
         }
-        if (depth > Ticks(container.Require("inner_dimensions"), unit)[1])
+        if (depth > deepest)
         {
-            throw new InvalidRequestException("invalid_value", field, "exceeds inner_dimensions width");
+            throw new InvalidRequestException("invalid_value", field, tooDeep);
         }
     }
 
@@ -523,6 +572,12 @@ public static class RequestRules
         OptionalInteger(table, "minimum_charge_minor", where, 0);
         OptionalInteger(table, "fuel_surcharge_permille", where, 0);
         Optional(table, "currency", where, (value, field) => RateTableCurrency(value, field, currency));
+        RequestFieldRules.TopBracketLanded(
+            table.GetPresent("prices_minor") is JsonArray prices
+                ? [.. prices.Items.Select(price => JsonValues.WholeNumber(price) ?? 0)]
+                : [],
+            JsonValues.WholeNumber(table.GetPresent("minimum_charge_minor")) ?? 0,
+            JsonValues.WholeNumber(table.GetPresent("fuel_surcharge_permille")) ?? 0, where);
     }
 
     /// <summary>A three-letter ISO 4217 shape, never checked against a code list: the engines only echo it. O(1).</summary>
@@ -645,6 +700,8 @@ public static class RequestRules
             throw new InvalidRequestException("above_maximum", field.ToString(), $"must be at most {maximum}");
         }
     }
+
+    private static readonly string[] BagOrientations = [.. FlatBag.Orientations];
 
     private static void OneOf(JsonValue value, Field field, string[] allowed)
     {

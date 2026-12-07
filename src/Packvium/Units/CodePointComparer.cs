@@ -17,21 +17,29 @@ public sealed class CodePointComparer : IComparer<string>
         {
             return x is null ? (y is null ? 0 : -1) : 1;
         }
-        var left = x.EnumerateRunes();
-        var right = y.EnumerateRunes();
-        while (true)
+        int left = 0, right = 0;
+        while (left < x.Length && right < y.Length)
         {
-            var hasLeft = left.MoveNext();
-            var hasRight = right.MoveNext();
-            if (!hasLeft || !hasRight)
-            {
-                return hasLeft.CompareTo(hasRight);
-            }
-            var order = left.Current.Value.CompareTo(right.Current.Value);
+            var order = CodePointAt(x, ref left).CompareTo(CodePointAt(y, ref right));
             if (order != 0)
             {
                 return order;
             }
         }
+        return (left < x.Length).CompareTo(right < y.Length);
+    }
+
+    /// <summary>
+    /// The code point at <paramref name="index"/>, which then moves past it: a surrogate pair is one
+    /// code point, and a lone surrogate is its own value, as a Python <c>str</c> holds it. O(1).
+    /// </summary>
+    private static int CodePointAt(string text, ref int index)
+    {
+        var unit = text[index++];
+        if (char.IsHighSurrogate(unit) && index < text.Length && char.IsLowSurrogate(text[index]))
+        {
+            return char.ConvertToUtf32(unit, text[index++]);
+        }
+        return unit;
     }
 }

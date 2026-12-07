@@ -211,6 +211,11 @@ public sealed class Item
     /// <summary>Admit the item's shape, or refuse it with the reason; returns the canonical hull.</summary>
     private ImmutableArray<Vertex>? ValidateShape(ImmutableArray<Vertex>? hullVertices)
     {
+        // First, so an oversized hull is refused before any per-vertex work runs.
+        if (hullVertices is { Length: > Hull.MaximumHullVertices })
+        {
+            throw new ObjectRefusal("above_maximum", $"hull_vertices must have at most {Hull.MaximumHullVertices} vertices");
+        }
         // The value's own floor first, as the JSON rules check it before the shape.
         if (MaxCompressionPressureKpa is < 0)
         {

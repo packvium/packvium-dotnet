@@ -162,7 +162,7 @@ internal static class ObjectiveCheck
     }
 
     /// <summary>The request's dimensional-weight settings, as JSON values until a billed container reads them.</summary>
-    private sealed record Billing(JsonValue Divisor, JsonValue LengthUnit, JsonValue WeightUnit)
+    internal sealed record Billing(JsonValue Divisor, JsonValue LengthUnit, JsonValue WeightUnit)
     {
         /// <summary><c>floor(volume · weight ticks per unit / (length ticks per unit³ · divisor))</c>, exact.</summary>
         public BigInteger DimensionalWeight(ImmutableArray<BigInteger> size)

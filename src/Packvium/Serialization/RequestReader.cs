@@ -255,14 +255,45 @@ public static class RequestReader
             acceptsStackingGroups: PythonCoercion.StringMembers(raw.Get("accepts_stacking_groups") ?? new JsonArray([])));
     }
 
-    /// <summary>Vertices cross the wire as non-negative offsets, read through <see cref="Units.Length"/>.</summary>
-    private static ImmutableArray<Vertex> HullVertices(JsonValue raw, string unit) =>
-        PythonCoercion.Iterate(raw).Select(value =>
+    /// <summary>
+    /// Vertices cross the wire as non-negative offsets, read through <see cref="Units.Length"/>. A
+    /// coordinate past the 64-bit tick range is held as a stand-in above the hull coordinate limit,
+    /// equal stand-ins for equal values, so the hull's own rules refuse it exactly as they refuse the
+    /// value itself. O(vertices).
+    /// </summary>
+    private static ImmutableArray<Vertex> HullVertices(JsonValue raw, string unit)
+    {
+        var beyondRange = new Dictionary<System.Numerics.BigInteger, long>();
+        long Coordinate(JsonObject vertex, string axis)
         {
-            var vertex = PythonCoercion.Object(value);
-            return new Vertex(Measures.Length(vertex.Require("x"), unit).Ticks,
-                Measures.Length(vertex.Require("y"), unit).Ticks, Measures.Length(vertex.Require("z"), unit).Ticks);
-        }).ToImmutableArray();
+            try
+            {
+                return Measures.Length(vertex.Require(axis), unit).Ticks;
+            }
+            catch (TickRangeException error) when (error.Ticks is { } ticks)
+            {
+                if (!beyondRange.TryGetValue(ticks, out var standIn))
+                {
+                    beyondRange[ticks] = standIn = long.MaxValue - beyondRange.Count;
+                }
+                return standIn;
+            }
+        }
+        return [.. PythonCoercion.Iterate(raw).Select(value =>
+        {
+            var vertex = Subscriptable(value);
+            return new Vertex(Coordinate(vertex, "x"), Coordinate(vertex, "y"), Coordinate(vertex, "z"));
+        })];
+    }
+
+    /// <summary><c>vertex["x"]</c> on a value that is not a mapping, refused with Python's own text.</summary>
+    private static JsonObject Subscriptable(JsonValue value) => value switch
+    {
+        JsonObject vertex => vertex,
+        JsonString => throw new ArgumentException("string indices must be integers, not 'str'"),
+        JsonArray => throw new ArgumentException("list indices must be integers or slices, not str"),
+        _ => throw new ArgumentException($"'{PythonCoercion.TypeName(value)}' object is not subscriptable"),
+    };
 
     private static AxisAlignedBox Box(JsonObject raw, string unit)
     {
@@ -314,11 +345,18 @@ public static class RequestReader
             palletOverhangLimit: raw.GetPresent("pallet_overhang_limit") is { } limit
                 ? ReadOverhangLimit(PythonCoercion.Object(limit), unit)
                 : null,
-            sideGussetDepth: raw.GetPresent("deformable_boundary") is JsonObject bag
-                             && bag.GetPresent("side_gusset_depth") is { } depth
-                ? Measures.Length(depth, unit)
-                : null);
+            sideGussetDepth: GussetDepth(raw, "side_gusset_depth", unit),
+            bottomGussetDepth: GussetDepth(raw, "bottom_gusset_depth", unit),
+            bagOrientation: raw.GetPresent("deformable_boundary") is JsonObject boundaryObject
+                            && boundaryObject.GetPresent("orientation") is { } orientation
+                ? PythonCoercion.Str(orientation)
+                : FlatBag.Flat);
     }
+
+    private static Length? GussetDepth(JsonObject container, string name, string unit) =>
+        container.GetPresent("deformable_boundary") is JsonObject bag && bag.GetPresent(name) is { } depth
+            ? Measures.Length(depth, unit)
+            : null;
 
     private static OverhangLimit ReadOverhangLimit(JsonObject raw, string unit) =>
         new(Measures.Length(raw.Require("length"), unit), Measures.Length(raw.Require("width"), unit));

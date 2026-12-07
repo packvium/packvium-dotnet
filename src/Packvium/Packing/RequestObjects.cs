@@ -197,6 +197,7 @@ internal static class RequestObjects
         {
             RequestFieldRules.RateTableCurrency(code, where + RequestPointer.Of("currency"), currency);
         }
+        RequestFieldRules.TopBracketLanded(table.PricesMinor, table.MinimumChargeMinor, table.FuelSurchargePermille, where);
     }
 
     /// <summary>The fields a flat bag refuses, in the JSON rules' order; an empty list and a zero reserve change nothing.</summary>

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Numerics;
 
 namespace Packvium.Units;
@@ -20,7 +21,7 @@ internal static class UnitTicks
         }
         if (ticks > long.MaxValue)
         {
-            throw new TickRangeException($"{quantity} exceeds the 64-bit tick range");
+            throw new TickRangeException($"{quantity} exceeds the 64-bit tick range", ticks);
         }
         return (long)ticks;
     }
@@ -28,11 +29,14 @@ internal static class UnitTicks
     /// <summary>
     /// The reference parser's <c>re.fullmatch(r"(.+?)\s*(suffix|...)", text.strip(), re.I)</c>:
     /// the shortest non-empty prefix whose remainder, after whitespace, is one of
-    /// <paramref name="suffixes"/>. Returns the stripped prefix and the suffix as written.
+    /// <paramref name="suffixes"/>. Returns the stripped prefix and the suffix as written. A
+    /// remainder longer than every suffix cannot match one, so it is never copied: O(length) for a
+    /// measure without a whitespace run, as the reference's regular expression is.
     /// </summary>
     public static (string Quantity, string Unit)? SplitSuffix(string value, string[] suffixes)
     {
         var text = PythonText.Strip(value);
+        var longest = suffixes.Select(suffix => suffix.Length).DefaultIfEmpty(0).Max();
         for (var end = 1; end < text.Length; end++)
         {
             if (text[end - 1] == '\n')
@@ -45,6 +49,10 @@ internal static class UnitTicks
             while (whitespace < rest.Length && PythonText.IsSpace(rest[whitespace]))
             {
                 whitespace++;
+            }
+            if (rest.Length - whitespace > longest)
+            {
+                continue;
             }
             var unit = rest[whitespace..].ToString();
             foreach (var suffix in suffixes)
@@ -63,4 +71,16 @@ internal static class UnitTicks
 /// A measure whose ticks pass the 64-bit range. Every such length or weight is past the admission
 /// ceiling, so the request rules refuse it as <c>above_maximum</c> rather than as a malformed measure.
 /// </summary>
-public sealed class TickRangeException(string message) : OverflowException(message);
+public sealed class TickRangeException : OverflowException
+{
+    public TickRangeException(string message)
+        : base(message)
+    {
+    }
+
+    internal TickRangeException(string message, BigInteger ticks)
+        : base(message) => Ticks = ticks;
+
+    /// <summary>The exact tick count that passed the range, where the measure was read.</summary>
+    internal BigInteger? Ticks { get; }
+}

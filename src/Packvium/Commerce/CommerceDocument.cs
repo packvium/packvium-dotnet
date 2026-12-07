@@ -77,9 +77,14 @@ public sealed class CommerceDocument
             Keys(fields, path, ["effective_at", "dimensional_weight_divisor", "cost_per_dimensional_kg_minor"],
                 ["minimum_charge_minor", "fuel_surcharge_permille", "accessorials"]);
             var zones = Mapping(fields.Require("cost_per_dimensional_kg_minor"), path + ".cost_per_dimensional_kg_minor");
-            ImmutableArray<KeyValuePair<string, BigInteger>> costs = [.. zones.Members.Select(zone =>
-                new KeyValuePair<string, BigInteger>(zone.Key,
-                    Integer(zone.Value, $"{path}.cost_per_dimensional_kg_minor[{Units.PythonText.Repr(zone.Key)}]")))];
+            // Validated in code-point order of the zone key, so the first error never depends on
+            // the order a language iterates the mapping in; the tariff keeps insertion order.
+            var rates = zones.Members.OrderBy(zone => zone.Key, Units.CodePointComparer.Instance).ToDictionary(
+                zone => zone.Key,
+                zone => Integer(zone.Value, $"{path}.cost_per_dimensional_kg_minor[{Units.PythonText.Repr(zone.Key)}]"),
+                StringComparer.Ordinal);
+            ImmutableArray<KeyValuePair<string, BigInteger>> costs =
+                [.. zones.Members.Select(zone => new KeyValuePair<string, BigInteger>(zone.Key, rates[zone.Key]))];
             var accessorials = LoadAccessorials(Default(fields, "accessorials", None), path + ".accessorials");
             Model(path, () => registry.Publish(carrierId, serviceId,
                 Integer(fields.Get("effective_at"), path + ".effective_at"),

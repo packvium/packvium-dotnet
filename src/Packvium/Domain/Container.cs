@@ -34,10 +34,43 @@ public sealed class Container
         string? deformableBoundary = null,
         MadeToMeasure? madeToMeasure = null,
         OverhangLimit? palletOverhangLimit = null,
-        Length? sideGussetDepth = null)
+        Length? sideGussetDepth = null,
+        Length? bottomGussetDepth = null,
+        string bagOrientation = FlatBag.Flat)
         : this(id, innerDimensions, outerDimensions, tareWeight, maxPayload, costMinor, rateTable, quantity, obstacles,
             tags, maxItems, voidFillReserveRatio, tagLimits, metadata, maxStackDensity, axles, accessDirections, [],
-            deformableBoundary, madeToMeasure, palletOverhangLimit, null, sideGussetDepth)
+            deformableBoundary, madeToMeasure, palletOverhangLimit, null, sideGussetDepth, bottomGussetDepth,
+            bagOrientation, uprightFrame: false)
+    {
+    }
+
+    /// <summary>The 1.10 signature: no bottom gusset, lying flat.</summary>
+    public Container(
+        string id,
+        Dimensions innerDimensions,
+        Dimensions? outerDimensions,
+        Weight tareWeight,
+        Weight? maxPayload,
+        long costMinor,
+        RateTable? rateTable,
+        int? quantity,
+        IEnumerable<Obstacle>? obstacles,
+        IEnumerable<string>? tags,
+        long? maxItems,
+        double voidFillReserveRatio,
+        IEnumerable<KeyValuePair<string, long>>? tagLimits,
+        IReadOnlyDictionary<string, object?>? metadata,
+        Weight? maxStackDensity,
+        (Axle Front, Axle Rear)? axles,
+        IEnumerable<string>? accessDirections,
+        string? deformableBoundary,
+        MadeToMeasure? madeToMeasure,
+        OverhangLimit? palletOverhangLimit,
+        Length? sideGussetDepth)
+        : this(id, innerDimensions, outerDimensions, tareWeight, maxPayload, costMinor, rateTable, quantity, obstacles,
+            tags, maxItems, voidFillReserveRatio, tagLimits, metadata, maxStackDensity, axles, accessDirections, [],
+            deformableBoundary, madeToMeasure, palletOverhangLimit, null, sideGussetDepth, null, FlatBag.Flat,
+            uprightFrame: false)
     {
     }
 
@@ -64,7 +97,7 @@ public sealed class Container
         MadeToMeasure? madeToMeasure)
         : this(id, innerDimensions, outerDimensions, tareWeight, maxPayload, costMinor, rateTable, quantity, obstacles,
             tags, maxItems, voidFillReserveRatio, tagLimits, metadata, maxStackDensity, axles, accessDirections, [],
-            deformableBoundary, madeToMeasure, null, null, null)
+            deformableBoundary, madeToMeasure, null, null, null, null, FlatBag.Flat, uprightFrame: false)
     {
     }
 
@@ -91,7 +124,10 @@ public sealed class Container
         MadeToMeasure? madeToMeasure,
         OverhangLimit? palletOverhangLimit,
         Deck? deck,
-        Length? sideGussetDepth)
+        Length? sideGussetDepth,
+        Length? bottomGussetDepth,
+        string bagOrientation,
+        bool uprightFrame)
     {
         Id = id;
         InnerDimensions = innerDimensions;
@@ -113,6 +149,9 @@ public sealed class Container
         PalletOverhangLimit = palletOverhangLimit;
         Deck = deck;
         SideGussetDepth = sideGussetDepth;
+        BottomGussetDepth = bottomGussetDepth;
+        BagOrientation = bagOrientation;
+        UprightFrame = uprightFrame;
         var doors = (accessDirections ?? []).ToList();
         Validate(doors);
         // Canonical order rather than as given: two callers naming the same doors in a
@@ -198,22 +237,65 @@ public sealed class Container
     /// <summary>A <c>"gusseted_bag"</c>'s side gusset depth G: its width girth is W + G.</summary>
     public Length? SideGussetDepth { get; }
 
-    /// <summary>The gusset depth in ticks; 0 for a flat bag and every rigid container.</summary>
+    /// <summary>The side gusset depth in ticks; 0 for a flat bag and every rigid container.</summary>
     public long SideGussetTicks => SideGussetDepth?.Ticks ?? 0;
+
+    /// <summary>A <c>"gusseted_bag"</c>'s bottom gusset depth K: its length girth is 2L + K.</summary>
+    public Length? BottomGussetDepth { get; }
+
+    /// <summary>The bottom gusset depth in ticks; 0 where none is declared.</summary>
+    public long BottomGussetTicks => BottomGussetDepth?.Ticks ?? 0;
+
+    /// <summary><c>"flat"</c> or <c>"standing"</c>: a gusseted bag with a bottom gusset may stand on it.</summary>
+    public string BagOrientation { get; }
+
+    /// <summary>
+    /// Set only by <see cref="SolvingFrame"/>: <see cref="InnerDimensions"/> is a standing bag's
+    /// W x H x L frame, and <see cref="DeclaredInner"/> turns it back. A frame is never turned twice.
+    /// </summary>
+    public bool UprightFrame { get; }
 
     public bool IsFlatBag => DeformableBoundary is not null;
 
-    /// <summary>The inner size the caller declared: a solving frame's deck, else <see cref="InnerDimensions"/>.</summary>
-    public Dimensions DeclaredInner => Deck is { } deck
-        ? Dimensions.OfTicks(deck.Length, deck.Width, InnerDimensions.Height.Ticks)
-        : InnerDimensions;
+    /// <summary>A bag's two loops in the frame it is packed in; null for a rigid container. O(1).</summary>
+    public Girth? Girth
+    {
+        get
+        {
+            if (DeformableBoundary is null)
+            {
+                return null;
+            }
+            var declared = DeclaredInner;
+            return FlatBag.GirthFor(declared.Length.Ticks, declared.Width.Ticks, SideGussetTicks, BottomGussetTicks,
+                UprightFrame);
+        }
+    }
 
     /// <summary>
-    /// The container every solver packs: itself without a limit, else the widened frame carrying its
-    /// deck. The frame states no limit, so a second call returns it unchanged. O(1).
+    /// The inner size the caller declared: a solving frame's deck, a standing bag's frame turned back
+    /// to L x W x H, else <see cref="InnerDimensions"/>.
+    /// </summary>
+    public Dimensions DeclaredInner => UprightFrame
+        ? new Dimensions(InnerDimensions.Height, InnerDimensions.Length, InnerDimensions.Width)
+        : Deck is { } deck
+            ? Dimensions.OfTicks(deck.Length, deck.Width, InnerDimensions.Height.Ticks)
+            : InnerDimensions;
+
+    /// <summary>
+    /// The container every solver packs: a standing bag turned to its W x H x L frame, a pallet with
+    /// a limit widened to the frame carrying its deck, else itself. A frame is marked as one, so a
+    /// second call returns it unchanged. O(1).
     /// </summary>
     public Container SolvingFrame()
     {
+        if (BagOrientation == FlatBag.Standing && !UprightFrame)
+        {
+            return new Container(Id, FlatBag.StandingDimensions(InnerDimensions), OuterDimensions, TareWeight, MaxPayload,
+                CostMinor, RateTable, Quantity, Obstacles, Tags, MaxItems, VoidFillReserveRatio, TagLimits, Metadata,
+                MaxStackDensity, Axles, AccessDirections, Preloaded, DeformableBoundary, MadeToMeasure,
+                PalletOverhangLimit, Deck, SideGussetDepth, BottomGussetDepth, BagOrientation, uprightFrame: true);
+        }
         if (PalletOverhangLimit is not { } limit)
         {
             return this;
@@ -228,7 +310,7 @@ public sealed class Container
     internal Container WithDeck(Dimensions inner, Deck? deck) =>
         new(Id, inner, OuterDimensions, TareWeight, MaxPayload, CostMinor, RateTable, Quantity, Obstacles, Tags,
             MaxItems, VoidFillReserveRatio, TagLimits, Metadata, MaxStackDensity, Axles, AccessDirections, Preloaded,
-            DeformableBoundary, MadeToMeasure, null, deck, SideGussetDepth);
+            DeformableBoundary, MadeToMeasure, null, deck, SideGussetDepth, BottomGussetDepth, BagOrientation, UprightFrame);
 
     /// <summary>This container holding <paramref name="placements"/> before search, or the plain container for none.</summary>
     public Container WithPreloaded(ImmutableArray<Placement> placements) =>
@@ -261,7 +343,8 @@ public sealed class Container
         ImmutableArray<Placement> preloaded) =>
         new(Id, inner, outer, tareWeight, MaxPayload, costMinor, RateTable, Quantity, Obstacles, Tags,
             MaxItems, VoidFillReserveRatio, TagLimits, Metadata, MaxStackDensity, Axles, AccessDirections, preloaded,
-            DeformableBoundary, MadeToMeasure, PalletOverhangLimit, Deck, SideGussetDepth);
+            DeformableBoundary, MadeToMeasure, PalletOverhangLimit, Deck, SideGussetDepth, BottomGussetDepth, BagOrientation,
+            UprightFrame);
 
     private void Validate(List<string> doors)
     {
@@ -273,9 +356,9 @@ public sealed class Container
         {
             RequireBagFields(doors);
         }
-        else if (SideGussetDepth is not null)
+        else
         {
-            throw new ObjectRefusal("not_allowed", "side_gusset_depth requires deformable_boundary gusseted_bag");
+            RefuseGussetFields();
         }
         if (PalletOverhangLimit is not null)
         {
@@ -340,32 +423,65 @@ public sealed class Container
         }
     }
 
+    /// <summary>Gusset depths and a standing orientation describe a gusseted bag and nothing else.</summary>
+    private void RefuseGussetFields()
+    {
+        (string Name, bool Present)[] fields =
+        [
+            ("side_gusset_depth", SideGussetDepth is not null), ("bottom_gusset_depth", BottomGussetDepth is not null),
+            ("orientation", BagOrientation != FlatBag.Flat),
+        ];
+        if (fields.FirstOrDefault(field => field.Present) is { Name: { } name })
+        {
+            throw new ObjectRefusal("not_allowed", $"{name} requires deformable_boundary gusseted_bag");
+        }
+    }
+
     /// <summary>
-    /// A gusseted bag's side gusset is required, positive and no deeper than the bag is wide: a deeper
-    /// fold would have no flat sheet left to fold from. A flat bag takes none. O(1).
+    /// A gusseted bag declares a side gusset, a bottom gusset or both, each positive. A side gusset is
+    /// no deeper than the bag is wide and a bottom one no deeper than twice its length: a deeper fold
+    /// would have no flat sheet left to fold from. Standing needs a bottom gusset to stand on. A flat
+    /// bag takes none of them. O(1).
     /// </summary>
     private void RequireGussetRule()
     {
-        var gusseted = DeformableBoundary == FlatBag.GussetedBag;
-        if (SideGussetDepth is not { } depth)
+        if (DeformableBoundary != FlatBag.GussetedBag)
         {
-            if (gusseted)
-            {
-                throw new ObjectRefusal("missing_field", "a gusseted_bag requires side_gusset_depth");
-            }
+            RefuseGussetFields();
             return;
         }
-        if (!gusseted)
+        var declared = DeclaredInner;
+        if (SideGussetDepth is null && BottomGussetDepth is null)
         {
-            throw new ObjectRefusal("not_allowed", "side_gusset_depth requires deformable_boundary gusseted_bag");
+            throw new ObjectRefusal("missing_field", "a gusseted_bag requires side_gusset_depth");
         }
-        if (depth.Ticks <= 0)
+        (string Name, Length? Depth, long Limit, string What)[] folds =
+        [
+            ("side_gusset_depth", SideGussetDepth, declared.Width.Ticks, "inner_dimensions width"),
+            ("bottom_gusset_depth", BottomGussetDepth, 2 * declared.Length.Ticks, "twice inner_dimensions length"),
+        ];
+        foreach (var (name, depth, limit, what) in folds)
         {
-            throw new ObjectRefusal("invalid_value", "side_gusset_depth must be positive");
+            if (depth is not { } fold)
+            {
+                continue;
+            }
+            if (fold.Ticks <= 0)
+            {
+                throw new ObjectRefusal("invalid_value", $"{name} must be positive");
+            }
+            if (fold.Ticks > limit)
+            {
+                throw new ObjectRefusal("invalid_value", $"{name} exceeds {what}");
+            }
         }
-        if (depth.Ticks > InnerDimensions.Width.Ticks)
+        if (!FlatBag.Orientations.Contains(BagOrientation))
         {
-            throw new ObjectRefusal("invalid_value", "side_gusset_depth exceeds inner_dimensions width");
+            throw new ObjectRefusal("not_allowed", "orientation must be one of ['flat', 'standing']");
+        }
+        if (BagOrientation == FlatBag.Standing && BottomGussetDepth is null)
+        {
+            throw new ObjectRefusal("missing_field", "bottom_gusset_depth is required when orientation is standing");
         }
     }
 

@@ -46,6 +46,53 @@ public sealed class ObjectiveBoundsTests
     }
 
     [Fact]
+    public void EveryBilledSceneEntryGivesTheSharedBound()
+    {
+        var billed = Entries(Scene(), "billed").ToList();
+        Assert.True(billed.Count > 10, "the scene's billed entries quietly emptied themselves");
+        var wrong = new List<string>();
+        foreach (var entry in billed)
+        {
+            var instances = ((JsonArray)entry.Require("instances")).Items.Cast<JsonObject>().ToList();
+            var containers = ((JsonArray)entry.Require("containers")).Items.Cast<JsonObject>().ToList();
+            var computed = ObjectiveBounds.BilledVector(
+                instances.Select(instance => new Run(Big(instance.Require("volume")), 1)),
+                instances.Select(instance => new Run(Big(instance.Require("weight")), 1)),
+                instances.Any(instance => ((JsonBool)instance.Require("shrinks")).Value),
+                [.. containers.Select(CapacityOf)], ((JsonString)entry.Require("objective")).Value,
+                [.. containers.Select(BillingOf)]);
+            if (!Same(computed, entry.Require("vector")))
+            {
+                wrong.Add(Name(entry));
+            }
+        }
+        Assert.Empty(wrong);
+    }
+
+    [Fact]
+    public void EveryBilledFixtureIsBoundFromItsOwnConfiguration()
+    {
+        var wrong = new List<string>();
+        var read = 0;
+        foreach (var entry in Entries(Scene(), "billed").Where(entry => Name(entry).EndsWith(".json", StringComparison.Ordinal)))
+        {
+            var path = Path.Combine(Conformance.ConformanceTests.CorpusDirectory(), "conformance", "fixtures",
+                ((JsonString)entry.Require("fixture")).Value);
+            var call = RequestReader.Read(JsonReader.Parse(File.ReadAllBytes(path)));
+            var computed = ObjectiveBounds.ForRequest(call.Items,
+                [.. call.Containers.Select(container => container.SolvingFrame())],
+                ((JsonString)entry.Require("objective")).Value, call.Configuration);
+            if (!Same(computed?.ToArray(), entry.Require("vector")))
+            {
+                wrong.Add(Name(entry));
+            }
+            read++;
+        }
+        Assert.Empty(wrong);
+        Assert.True(read > 10, $"only {read} billed fixtures read");
+    }
+
+    [Fact]
     public void EveryUntruncatedFixtureIsReadAsTheSceneReadsIt()
     {
         var scene = Scene();
@@ -123,6 +170,7 @@ public sealed class ObjectiveBoundsTests
         Assert.Equal([0L, 0, 1, 7, 0], ObjectiveBounds.ForRequest(items, containers, "maximum_value")!.Value);
         Assert.Equal([0L, 20, 1, 7, 0], ObjectiveBounds.ForRequest(items, containers, "open_dimension_height")!.Value);
         Assert.Equal([0L, 0, 1, 7, 0], ObjectiveBounds.ForRequest(items, containers, "maximum_volume")!.Value);
+        // Without a configuration there is no dimensional-weight divisor to bill by.
         Assert.Null(ObjectiveBounds.ForRequest(items, containers, "shipping_cost"));
         Assert.Null(ObjectiveBounds.ForRequest(items, containers, "lowest_landed_cost"));
     }
@@ -137,6 +185,11 @@ public sealed class ObjectiveBoundsTests
         Big(container.Require("inner")), Big(container.Require("base_area")), (long)Big(container.Require("height")),
         Optional(container.Require("payload")), Optional(container.Require("max_items")),
         Optional(container.Require("quantity")), (long)Big(container.Require("cost_minor")));
+
+    private static ObjectiveBounds.Billing BillingOf(JsonObject container) => new(
+        (BigInteger)Big(container.Require("tare")), (BigInteger)Big(container.Require("dimensional")),
+        [.. ((JsonArray)container.Require("brackets")).Items.Cast<JsonArray>().Select(bracket =>
+            ((BigInteger)Big(bracket.Items[0]), bracket.Items[1] is JsonNull ? (BigInteger?)null : (BigInteger)Big(bracket.Items[1])))]);
 
     private static long? Optional(JsonValue value) => value is JsonNull ? null : (long)Big(value);
 

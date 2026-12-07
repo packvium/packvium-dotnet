@@ -198,6 +198,22 @@ public static class Rating
         return remainder > 0 ? quotient + 1 : quotient;
     }
 
+    /// <summary>
+    /// A quote reports exact integers, so the first amount, in reporting order, that a double
+    /// could not hold exactly refuses the whole quote. O(accessorials).
+    /// </summary>
+    private static void RefuseUnrepresentable(BigInteger[] amounts)
+    {
+        foreach (var amount in amounts)
+        {
+            if (amount > Serialization.CanonicalJsonWriter.MaxExactMagnitude)
+            {
+                throw new CommerceInputException(
+                    $"quote amount {amount} is above {Serialization.CanonicalJsonWriter.MaxExactMagnitude} and cannot be represented exactly");
+            }
+        }
+    }
+
     public static RateBreakdown RateTariff(Tariff tariff, RatingRequest request)
     {
         var name = $"tariff {tariff.CarrierId}/{tariff.ServiceId} v{tariff.Version}";
@@ -222,6 +238,7 @@ public static class Rating
         var accessorials = request.RequestedAccessorials
             .Select(id => (id, tariff.Accessorials[id].ChargeMinor(baseCharge))).ToImmutableArray();
         var total = accessorials.Aggregate(baseCharge + fuel, (sum, charge) => sum + charge.Item2);
+        RefuseUnrepresentable([dimensionalWeight, billedWeight, baseCharge, fuel, .. accessorials.Select(charge => charge.Item2), total]);
         return new RateBreakdown(tariff.CarrierId, tariff.ServiceId, tariff.Version, request.Zone, request.ActualWeightG,
             dimensionalWeight, billedWeight, baseCharge, minimumApplied, fuel, accessorials, total);
     }

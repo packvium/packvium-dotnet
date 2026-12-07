@@ -4,6 +4,68 @@ What changed in `Packvium` on NuGet, release by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0]
+
+Matches Packvium 1.11.0: all 488 packing requests with a recorded answer and all 20 requests
+that must be refused in the 1.11.0 conformance corpus, byte for byte in canonical form, all 81
+commerce cases, the execution plan of every one of those results, the six operator-lock cases,
+all 513 operational-artifact cases, all 410 malformed-request cases, all 152 plan-revision
+cases, the 3 cases that pin the unsupported-placements warning, the 12 that pin an unpacked
+reason, every case of the shared objective-bound and nested-beam scenes, and every case of the
+full result-validation suite. Every runner-up in `alternatives` is valid and equal to the
+reference engine's, every request of the unit-spelling cover gets the same answer in ticks, and
+every result numbers its containers per type. A feature release; callers must check the
+behaviour changes under *Changed*.
+
+### Added
+
+- **Bottom gussets and standing pouches.** A `gusseted_bag` takes `bottom_gusset_depth` beside
+  `side_gusset_depth` (either alone, or both; at most twice the flat length), which lengthens the
+  loop along the bag to `2(a + c) <= 2L + K`, and `orientation: "standing"`, which packs a bag
+  with a bottom gusset upright in a `W x H x L` frame. On objects: `Container(bottomGussetDepth,
+  bagOrientation)`, `FlatBag.Flat`, `FlatBag.Standing` and `FlatBag.Orientations`,
+  `Container.BottomGussetDepth`, `BagOrientation`, `UprightFrame` and `Girth`, the `Girth`
+  record, and `FlatBag.GirthFor` and `StandingDimensions`. The validator holds both frames.
+- **A certified lower bound under `shipping_cost` and `lowest_landed_cost`:** the summed billed
+  weight and the summed landed charge, read with the request's `dimensional_weight_divisor`,
+  stated in `optimality.lower_bound` with its gap, and checked by
+  `ResultValidation.Validate`. It is withheld without a divisor, or when the inventory cannot
+  carry, at a price it lists, a packing that attains the unpacked bound.
+  `ObjectiveBounds.ForRequest(items, containers, objective, config)` gives it on objects.
+- **`examples/Checkout.cs` and `examples/Fulfilment.cs`:** a cart mapped onto a request and
+  read back as parcels, and an order taken from a policy decision through packing, validation
+  and a quote.
+- **The public API stays source- and binary-compatible with 1.10.0.** `Container` keeps its
+  1.10 constructor as an overload beside the one with the two bag fields, and
+  `FlatBag.GirthAdmits`, `FitsAlone` and `ObjectiveBounds.ForRequest` keep their 1.10
+  signatures; everything else is an addition.
+
+### Changed
+
+- **One measure grammar.** A measure is an optional sign, ASCII digits, an optional fractional
+  part with a digit on each side of the point, `n/d` or `w n/d`, then an optional unit. Newly
+  refused as `wrong_type`: exponents (`1e3`), underscores (`1_000`), a bare `.5` or `5.`, and
+  digits outside ASCII (`١٢`, full-width digits), which this package read before. A very long
+  number in a packing request is refused in time linear in its length.
+- **One money ceiling, 9007199254740991 minor units.** A `rate_table` whose top bracket, at the
+  larger of its price and the minimum charge plus the fuel surcharge rounded up, passes it is
+  `invalid_request` / `above_maximum` at the rate table, on the JSON path and on objects. A
+  commerce quote throws `CommerceInputException` at the first amount past it (dimensional
+  weight, billed weight, base charge, fuel, each accessorial, total) instead of answering with
+  a number a double cannot hold, and a plan revision refuses a
+  box already cut to measure that its machine prices past it (`invalid_revision`).
+- **`hull_vertices` holds at most 32 points** (`above_maximum`, `must have at most 32
+  vertices`), on the JSON path and on objects (`Hull.MaximumHullVertices`).
+- **Code-point order.** A commerce document's zones are checked in code-point order of their
+  names, so the first bad zone named is the same in every engine, and an id with a lone
+  surrogate sorts by its own value rather than as U+FFFD.
+- **The reason an item is reported unpacked no longer depends on a clock.** The support
+  diagnosis behind `insufficient_support` ran under a 2-second budget, so a loaded machine could
+  report `no_feasible_placement` instead; it is now a function of the request and the layout.
+- **New refusals for bags:** `bottom_gusset_depth` or a non-flat `orientation` on anything but a
+  `gusseted_bag` (`not_allowed`), an unknown `orientation`, a standing bag without a bottom
+  gusset (`missing_field`), and a bottom gusset deeper than twice the flat length.
+
 ## [1.10.0]
 
 Matches Packvium 1.10.0: all 486 packing requests with a recorded answer and all 19 requests

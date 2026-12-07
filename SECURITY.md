@@ -36,9 +36,16 @@ The realistic risks are therefore about untrusted **input**:
   millimetre). Every request is held to the shared ceilings (2^53 - 1 ticks per length, 10^30
   cubic ticks per box, 2^63 - 1 weight ticks for the whole shipment) and a value past them is
   refused rather than allowed to overflow, but large values within range still cost time and
-  memory. Validate dimensions against a sane maximum before passing them in. An operational
-  artifact refuses an integer past 2^53 - 1 rather than clamping it, since not every consumer
-  can hold it exactly.
+  memory. Validate dimensions against a sane maximum before passing them in. Money has one
+  ceiling too, 2^53 - 1 minor units: a rate table, a commerce quote and a plan revision refuse
+  an amount past it rather than answering with a number not every consumer can hold exactly,
+  and an operational artifact refuses an integer past 2^53 - 1 rather than clamping it. A
+  convex hull lists at most 32 vertices, which bounds the cost of every hull check.
+- **Long numbers.** A measure in a packing request is read by one grammar of ASCII digits, and
+  past 64 significant digits its exact value is not computed, so a megabyte-long number is
+  refused in time linear in its length instead of costing time quadratic in it.
+  `ResultValidation.Validate` reads the request's measures exactly, and a megabyte-long one
+  costs it about a minute; bound the size of the documents you hand it.
 - **Malformed input.** Bad units, unparseable numbers and contradictory constraints throw an
   exception rather than producing a wrong packing. Do not suppress those exceptions.
 - **Results you did not compute.** `ResultValidation.Validate` is meant for results from

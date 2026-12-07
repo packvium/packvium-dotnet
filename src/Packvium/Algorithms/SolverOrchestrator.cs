@@ -476,12 +476,12 @@ public sealed class SolverOrchestrator(
     }
 
     /// <summary>
-    /// Whether one box of these dimensions fits this container empty: the frame, and for a flat bag
-    /// the girth rule too, so a bag too thin for an item proves it unplaceable.
+    /// Whether one box of these dimensions fits this container empty: the frame, and for a bag the
+    /// girth rule too, so a bag too thin for an item proves it unplaceable.
     /// </summary>
     private static bool FitsAlone(Container container, Dimensions dimensions) =>
-        container.IsFlatBag
-            ? FlatBag.FitsAlone(container.InnerDimensions, dimensions, container.SideGussetTicks)
+        container.Girth is { } girth
+            ? FlatBag.FitsAlone(container.InnerDimensions, dimensions, girth)
             : dimensions.FitsInside(container.InnerDimensions);
 
     /// <summary>How many containers of each template a layout opened. O(P), once per layout.</summary>
@@ -539,9 +539,25 @@ public sealed class SolverOrchestrator(
 
     /// <summary>
     /// Whether the item would fit in an already-packed container's final layout with the support
-    /// rule alone set aside -- an observed fact about that layout, under its own small budget.
+    /// rule alone set aside -- an observed fact about that layout. No wall clock: the reason an item
+    /// is reported unpacked must be a function of the request and the layout, never of machine load,
+    /// so the searches run under a clock that never moves, each bounded by the layout's own
+    /// candidate points (one candidate wanted). The verdict is a function of the item's declared
+    /// attributes and the layout, so <paramref name="diagnostic"/> keeps one per item type, or one
+    /// per instance where a caller's own constraint may read the instance itself.
     /// </summary>
-    private bool SupportIsTheBlocker(ItemInstance instance, IReadOnlyList<PackedContainer> packed, PackingConfig config)
+    private bool SupportIsTheBlocker(ItemInstance instance, SupportDiagnostic diagnostic, PackingConfig config)
+    {
+        var key = customConstraints.Count > 0 ? instance.Id : instance.Item.Id;
+        if (!diagnostic.Verdicts.TryGetValue(key, out var verdict))
+        {
+            verdict = ObserveSupportBlocker(instance, diagnostic, config);
+            diagnostic.Verdicts[key] = verdict;
+        }
+        return verdict;
+    }
+
+    private bool ObserveSupportBlocker(ItemInstance instance, SupportDiagnostic diagnostic, PackingConfig config)
     {
         var constraints = BeamPack.DefaultConstraints(config, customConstraints);
         var support = constraints.OfType<SupportConstraint>().ToList();
@@ -550,18 +566,10 @@ public sealed class SolverOrchestrator(
             return false;
         }
         var withoutSupport = constraints.Where(constraint => constraint is not SupportConstraint).ToList();
-        var budget = new Deadline(2_000);
-        foreach (var packedContainer in packed)
+        var budget = new Deadline(0, limitNs: 1, clock: () => 0);
+        for (var index = 0; index < diagnostic.Packed.Count; index++)
         {
-            if (budget.Expired)
-            {
-                return false;
-            }
-            var state = new ContainerState(packedContainer.Container, packedContainer.Sequence);
-            foreach (var placement in packedContainer.Placements)
-            {
-                state.Add(placement);
-            }
+            var state = diagnostic.State(index);
             if (CandidateFinder.Find(state, instance, config, withoutSupport, new SearchStats(), budget, 1).Count == 0)
             {
                 continue;
@@ -572,6 +580,32 @@ public sealed class SolverOrchestrator(
             }
         }
         return false;
+    }
+
+    /// <summary>The verdicts and replayed container states of one final layout, scoped to the diagnosis of that layout.</summary>
+    private sealed class SupportDiagnostic(IReadOnlyList<PackedContainer> packed)
+    {
+        private readonly Dictionary<int, ContainerState> states = [];
+
+        public IReadOnlyList<PackedContainer> Packed { get; } = packed;
+
+        public Dictionary<string, bool> Verdicts { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The layout's <paramref name="index"/>th container replayed, built once per layout rather than once per unpacked item.</summary>
+        public ContainerState State(int index)
+        {
+            if (!states.TryGetValue(index, out var state))
+            {
+                var packedContainer = Packed[index];
+                state = new ContainerState(packedContainer.Container, packedContainer.Sequence);
+                foreach (var placement in packedContainer.Placements)
+                {
+                    state.Add(placement);
+                }
+                states[index] = state;
+            }
+            return state;
+        }
     }
 
     private sealed record Outcome(ImmutableArray<PackedContainer> Packed, ImmutableArray<UnpackedItem> Unpacked,
@@ -772,10 +806,11 @@ public sealed class SolverOrchestrator(
     {
         var unpacked = ImmutableArray.CreateBuilder<UnpackedItem>(remaining.Count);
         var opened = OpenedByType(packed);
+        var diagnostic = new SupportDiagnostic(packed);
         foreach (var instance in remaining)
         {
             var (reason, details) = UnpackedReason(instance, containers, reached);
-            if (reason == "no_feasible_placement" && SupportIsTheBlocker(instance, packed, config))
+            if (reason == "no_feasible_placement" && SupportIsTheBlocker(instance, diagnostic, config))
             {
                 reason = "insufficient_support";
             }

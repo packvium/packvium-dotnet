@@ -102,7 +102,7 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
     /// so it gets none.
     /// </summary>
     private ImmutableArray<long>? ObjectiveBound(PackingRequest request) =>
-        solutionScorer is not null ? null : ObjectiveBounds.ForRequest(request.Items, request.Containers, config.Objective);
+        solutionScorer is not null ? null : ObjectiveBounds.ForRequest(request.Items, request.Containers, config.Objective, config);
 
     /// <summary>
     /// The status and <c>optimality</c> fact one ranked result states. Attainment is the only route to

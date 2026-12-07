@@ -134,6 +134,12 @@ internal sealed record ContainerSpec
     /// <summary>A gusseted bag's side gusset depth, which widens the width girth; 0 for any other container.</summary>
     public required BigInteger SideGusset { get; init; }
 
+    /// <summary>A gusseted bag's bottom gusset depth, which lengthens the length girth; 0 where none is declared.</summary>
+    public required BigInteger BottomGusset { get; init; }
+
+    /// <summary>A bag standing on its bottom gusset, whose <see cref="Inner"/> is then the W x H x L frame it is packed in.</summary>
+    public required bool Standing { get; init; }
+
     public required bool ReportsAchievedExtent { get; init; }
 
     public required MachineSpec? MadeToMeasure { get; init; }

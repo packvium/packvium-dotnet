@@ -52,11 +52,19 @@ public sealed class Release18BehaviourTests
     }
 
     [Fact]
-    public void AnObjectiveTheBoundDoesNotCoverStatesNone()
+    public void ARequestTheBoundDoesNotCoverStatesNone()
     {
+        // Since 1.11 every built-in objective is bound; a made-to-measure container is where none is.
         var result = Pack("""
-            "configuration": {"objective": "shipping_cost", "dimensional_weight_divisor": 5000},
-            """ + Cubes);
+            "configuration": {"objective": "shipping_cost", "dimensional_weight_divisor": 5000, "time_limit_ms": 60000,
+                              "effort_budget": {"max_candidates_evaluated": 1000000, "max_placement_attempts": 1000000,
+                                                "max_search_nodes": 1000000}},
+            "items": [{"id": "cube", "quantity": 8, "weight": "1", "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+            "containers": [{"id": "machine", "cost_minor": 40, "inner_dimensions": {"length": "1510", "width": "1510", "height": "1510"},
+                            "made_to_measure": {"minimum": {"length": "60", "width": "60", "height": "60"},
+                                                "increment": {"length": "25", "width": "25", "height": "25"},
+                                                "cost_per_square_metre_minor": 1000}}]
+            """);
         Assert.Equal("feasible", Text(result, "status"));
         Assert.Equal(["code"], Field(result, "optimality").Keys);
     }
