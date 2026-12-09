@@ -27,15 +27,16 @@ internal static class UnitTicks
     }
 
     /// <summary>
-    /// The reference parser's <c>re.fullmatch(r"(.+?)\s*(suffix|...)", text.strip(), re.I)</c>:
-    /// the shortest non-empty prefix whose remainder, after whitespace, is one of
-    /// <paramref name="suffixes"/>. Returns the stripped prefix and the suffix as written. A
-    /// remainder longer than every suffix cannot match one, so it is never copied: O(length) for a
-    /// measure without a whitespace run, as the reference's regular expression is.
+    /// The reference parser's <c>re.fullmatch(r"(.+?)\s*(suffix|...)", text, re.I | re.ASCII)</c>
+    /// over the text with its ASCII spaces trimmed: the shortest non-empty prefix whose remainder,
+    /// after ASCII spaces, is one of <paramref name="suffixes"/> in ASCII case. Returns the prefix
+    /// with its ASCII spaces trimmed and the suffix as written. A remainder longer than every
+    /// suffix cannot match one, so it is never copied: O(length) for a measure without a
+    /// whitespace run, as the reference's regular expression is.
     /// </summary>
     public static (string Quantity, string Unit)? SplitSuffix(string value, string[] suffixes)
     {
-        var text = PythonText.Strip(value);
+        var text = PythonText.StripAscii(value);
         var longest = suffixes.Select(suffix => suffix.Length).DefaultIfEmpty(0).Max();
         for (var end = 1; end < text.Length; end++)
         {
@@ -46,7 +47,7 @@ internal static class UnitTicks
             }
             var rest = text.AsSpan(end);
             var whitespace = 0;
-            while (whitespace < rest.Length && PythonText.IsSpace(rest[whitespace]))
+            while (whitespace < rest.Length && PythonText.IsAsciiSpace(rest[whitespace]))
             {
                 whitespace++;
             }
@@ -57,9 +58,9 @@ internal static class UnitTicks
             var unit = rest[whitespace..].ToString();
             foreach (var suffix in suffixes)
             {
-                if (PythonText.EqualsIgnoreCase(unit, suffix))
+                if (PythonText.EqualsIgnoreAsciiCase(unit, suffix))
                 {
-                    return (PythonText.Strip(text[..end]), unit);
+                    return (PythonText.StripAscii(text[..end]), unit);
                 }
             }
         }

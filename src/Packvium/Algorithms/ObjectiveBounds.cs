@@ -318,7 +318,7 @@ public static class ObjectiveBounds
                 [.. containers.Select(container => new Capacity(SupportRatio.UsableVolume(container),
                     container.InnerDimensions.Volume, container.InnerDimensions.BaseArea,
                     container.InnerDimensions.Height.Ticks, container.MaxPayload?.Ticks, container.MaxItems,
-                    container.Quantity, container.CostMinor))]);
+                    container.ExactQuantity, container.CostMinor))]);
         }
         catch (OverflowException)
         {

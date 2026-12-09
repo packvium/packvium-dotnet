@@ -316,7 +316,7 @@ public static class RequestReader
                 PythonCoercion.Iterate(obstacle.GetPresent("additional_boxes") ?? new JsonArray([]))
                     .Select(box => Box(PythonCoercion.Object(box), unit)).ToImmutableArray());
         }).ToImmutableArray();
-        return new Container(
+        var container = new Container(
             PythonCoercion.Str(raw.Require("id")),
             Measures.Dimensions(raw.Require("inner_dimensions"), unit),
             outerDimensions: raw.GetPresent("outer_dimensions") is { } outer ? Measures.Dimensions(outer, unit) : null,
@@ -324,7 +324,7 @@ public static class RequestReader
             maxPayload: raw.GetPresent("max_payload") is { } payload ? Measures.Weight(payload) : null,
             costMinor: PythonCoercion.Int(raw.Get("cost_minor") ?? new JsonInteger(0)),
             rateTable: raw.GetPresent("rate_table") is { } table ? ReadRateTable(PythonCoercion.Object(table)) : null,
-            quantity: raw.GetPresent("quantity") is { } quantity ? checked((int)PythonCoercion.Int(quantity)) : null,
+            quantity: HeldQuantity(raw, out var statedQuantity),
             obstacles: obstacles,
             tags: PythonCoercion.TagMembers(raw.Get("tags") ?? new JsonArray([])),
             maxItems: raw.GetPresent("max_items") is { } maxItems ? PythonCoercion.Int(maxItems) : null,
@@ -351,6 +351,17 @@ public static class RequestReader
                             && boundaryObject.GetPresent("orientation") is { } orientation
                 ? PythonCoercion.Str(orientation)
                 : FlatBag.Flat);
+        return statedQuantity is > int.MaxValue ? container.WithExactQuantity(statedQuantity) : container;
+    }
+
+    /// <summary>
+    /// A container type's quantity as an <see cref="int"/>, held there past its range, and as stated:
+    /// the rules admit up to 2^53 - 1, which the admission ceilings and the bound read exactly.
+    /// </summary>
+    private static int? HeldQuantity(JsonObject raw, out long? stated)
+    {
+        stated = raw.GetPresent("quantity") is { } quantity ? PythonCoercion.Int(quantity) : null;
+        return stated is { } value ? (int)Math.Clamp(value, int.MinValue, int.MaxValue) : null;
     }
 
     private static Length? GussetDepth(JsonObject container, string name, string unit) =>

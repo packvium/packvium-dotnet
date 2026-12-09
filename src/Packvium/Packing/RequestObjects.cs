@@ -49,12 +49,31 @@ internal static class RequestObjects
         CheckRoutesBesidePallets(items, containers);
         AdmissionCeiling.TotalWeightTicks(items.Select(item => (item.Weight.Ticks, (long)item.Quantity)),
             containers.Select(container => container.TareWeight.Ticks));
+        AdmissionCeiling.TotalMoneyMinor(items.Aggregate(System.Numerics.BigInteger.Zero, (sum, item) => sum + item.Quantity),
+            containers.Select(ContainerMoney));
         var hullTypes = items.Where(item => item.ShapeType == ShapeType.ConvexHull).Select(item => item.Id)
             .ToHashSet(StringComparer.Ordinal);
         for (var index = 0; index < fixedPlacements.Count; index++)
         {
             CheckFixedPlacement(fixedPlacements[index], index, hullTypes);
         }
+    }
+
+    /// <summary>
+    /// A container type's quantity, its cost (the made-to-measure price of its largest box when it
+    /// has a machine) and its rate table's top bracket landed, as the JSON rules read them. O(prices).
+    /// </summary>
+    private static (System.Numerics.BigInteger? Quantity, System.Numerics.BigInteger Cost, System.Numerics.BigInteger Landed)
+        ContainerMoney(Container container)
+    {
+        var cost = container.MadeToMeasure is { } machine
+            ? MadeToMeasure.BoxCostMinorFor(machine.CostPerSquareMetreMinor, container.CostMinor,
+                Triple.Of(container.InnerDimensions))
+            : container.CostMinor;
+        var landed = container.RateTable is { } table
+            ? RequestFieldRules.TopBracketLandedMinor(table.PricesMinor, table.MinimumChargeMinor, table.FuelSurchargePermille)
+            : System.Numerics.BigInteger.Zero;
+        return (container.ExactQuantity, cost, landed);
     }
 
     /// <summary>
@@ -145,7 +164,7 @@ internal static class RequestObjects
 
     private static void CheckContainer(Container container, string where, string? currency)
     {
-        Optional(container.Quantity, where + RequestPointer.Of("quantity"), 1);
+        Optional(container.ExactQuantity, where + RequestPointer.Of("quantity"), 1);
         AdmissionCeiling.BoxTicks(Triple.Of(container.InnerDimensions), where + RequestPointer.Of("inner_dimensions"));
         if (container.OuterDimensions is { } outer)
         {

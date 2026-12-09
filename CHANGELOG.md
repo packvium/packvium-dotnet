@@ -4,6 +4,55 @@ What changed in `Packvium` on NuGet, release by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0]
+
+Matches Packvium 1.12.0: all 489 packing requests with a recorded answer and all 21 requests
+that must be refused in the 1.12.0 conformance corpus, byte for byte in canonical form, all 83
+commerce cases, the execution plan of every one of those results, the six operator-lock cases,
+all 514 operational-artifact cases, all 420 malformed-request cases, all 153 plan-revision
+cases, the 3 cases that pin the unsupported-placements warning, the 13 that pin an unpacked
+reason, every case of the shared objective-bound and nested-beam scenes, and every case of the
+full result-validation suite. Every runner-up in `alternatives` is valid and equal to the
+reference engine's, every request of the unit-spelling cover gets the same answer in ticks, and
+every result numbers its containers per type. A contract release; callers must check the
+behaviour changes under *Changed*.
+
+### Added
+
+- **The public API stays source- and binary-compatible with 1.11.0.** Nothing public was
+  added, changed or removed apart from the version.
+
+### Changed
+
+- **The money ceiling covers sums.** Take the dearest containers a request can open, as many as
+  it has items and no more of a type than its `quantity`: their `cost_minor`, or the price of a
+  box cut to measure, must come to at most 9007199254740991 minor units in all, and so must the
+  top brackets of their rate tables with the fuel surcharge. Otherwise the request is
+  `invalid_request` / `above_maximum` at `/containers` (`must cost at most ...` or `must bill
+  at most ... minor units in all across the containers the items can open`), on the JSON path
+  and on objects.
+- **Commerce integers are capped at plus or minus 9007199254740991.** Every integer field a
+  commerce document reads must be a JSON integer within that range; anything else throws
+  `CommerceInputException` (`expected an exact integer`) before any arithmetic runs.
+- **The measure grammar is finished.** Only the six ASCII spaces are trimmed from either end of
+  a measure, so one padded with U+00A0 or another non-ASCII space is `wrong_type`; inside the
+  number U+00A0 reads as a space (`"2\u00a01/2 in"` is 2 1/2 inches), but not before a unit
+  (`"100\u00a0mm"`, which this package read before). A unit suffix folds ASCII case only: the
+  Kelvin sign no longer reads as `k` in `"7 \u212Ag"`, though a measure object whose `unit` is
+  spelt that way still reads as kilograms.
+- **One order for unplaced items.** `unpacked_items`, and `PackingResult.Unpacked`, list items
+  in the order the request gives them and the instances of one item by their number, in the
+  answer and in every alternative. Which instances a search leaves out is unchanged.
+
+### Fixed
+
+- **A container `quantity` past 2147483647** is read at its stated value instead of being
+  refused with an arithmetic-overflow message; the objective bound and the money sum read the
+  stated count.
+- **The unloading checks run in O(n^2 * d)** for n boxes and d directions, in the engine's
+  removal order and, separately, in `ResultValidation.Validate`, where a rescan after every
+  removal cost O(n^3 * d). Every answer and every verdict is unchanged.
+
 ## [1.11.0]
 
 Matches Packvium 1.11.0: all 488 packing requests with a recorded answer and all 20 requests

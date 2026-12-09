@@ -103,6 +103,7 @@ public static class RequestRules
         }
         RequireUniqueIds(containers, "containers");
         TotalWeight(items, containers);
+        TotalMoney(items, containers, unit);
     }
 
     /// <summary>The request's length unit, admitted with the ordinary request's error and field.</summary>
@@ -515,6 +516,38 @@ public static class RequestRules
             items.Items.Select(raw => (JsonObject)raw)
                 .Select(item => (WeightOf(item, "weight"), JsonValues.WholeNumber(item.GetPresent("quantity")) ?? 1)),
             containers.Items.Select(raw => WeightOf((JsonObject)raw, "tare_weight")));
+    }
+
+    /// <summary>
+    /// The money the containers the items can open could sum to, read from the raw request once
+    /// every item and container has passed its own rules: each type's quantity, its cost (the
+    /// made-to-measure price of its largest box when it has a machine) and its rate table's top
+    /// bracket landed. O(items + c log c) for c container types.
+    /// </summary>
+    private static void TotalMoney(JsonArray items, JsonArray containers, string unit)
+    {
+        var itemCount = items.Items.Aggregate(BigInteger.Zero,
+            (sum, raw) => sum + (JsonValues.WholeNumber(((JsonObject)raw).GetPresent("quantity")) ?? 1));
+        AdmissionCeiling.TotalMoneyMinor(itemCount, containers.Items.Select(raw => ContainerMoney((JsonObject)raw, unit)));
+    }
+
+    private static (BigInteger? Quantity, BigInteger Cost, BigInteger Landed) ContainerMoney(JsonObject container, string unit)
+    {
+        var fee = JsonValues.WholeNumber(container.GetPresent("cost_minor")) ?? 0;
+        BigInteger cost = container.GetPresent("made_to_measure") is JsonObject machine
+            ? Domain.MadeToMeasure.BoxCostMinorFor(JsonValues.WholeNumber(machine.GetPresent("cost_per_square_metre_minor")) ?? 0,
+                fee, Ticks(container.Require("inner_dimensions"), unit))
+            : fee;
+        var landed = container.GetPresent("rate_table") is JsonObject table
+            ? RequestFieldRules.TopBracketLandedMinor(
+                table.GetPresent("prices_minor") is JsonArray prices
+                    ? [.. prices.Items.Select(price => JsonValues.WholeNumber(price) ?? 0)]
+                    : [],
+                JsonValues.WholeNumber(table.GetPresent("minimum_charge_minor")) ?? 0,
+                JsonValues.WholeNumber(table.GetPresent("fuel_surcharge_permille")) ?? 0)
+            : BigInteger.Zero;
+        BigInteger? quantity = JsonValues.WholeNumber(container.GetPresent("quantity"));
+        return (quantity, cost, landed);
     }
 
     /// <summary>

@@ -9,14 +9,17 @@ return identical results at the same version; Rust and JavaScript return a valid
 above the objective floor. Every release is checked against the reference engine, the Python
 package `packvium`, byte for byte.
 
-> **Version 1.11.0.** This release corresponds to Packvium 1.11.0 in the other languages, and
-> it was checked against the 1.11.0 conformance corpus: every packing request, every commerce case,
+> **Version 1.12.0.** This release corresponds to Packvium 1.12.0 in the other languages, and
+> it was checked against the 1.12.0 conformance corpus: every packing request, every commerce case,
 > every execution plan, every operator-lock scenario, every operational-artifact case, every
 > malformed-request case, every plan-revision case, every case that pins the
 > unsupported-placements warning or an unpacked reason, every objective-bound case, and every
 > result-validation case.
-> Field names, status codes and the objective vector stay the same for all of 1.x.
-> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.11.0/docs/GUARANTEES.md)
+> Field names, status codes and the objective vector stay the same for all of 1.x. A release can
+> still change what an answer reports: 1.12.0 refuses a request whose containers cost more than
+> 2^53 - 1 minor units in all, and lists unpacked items in request order, so read the
+> [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md) before you upgrade.
+> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.12.0/docs/GUARANTEES.md)
 > before relying on a result.
 
 ## Contents
@@ -50,7 +53,7 @@ package `packvium`, byte for byte.
 ## Install
 
 ```bash
-dotnet add package Packvium --version 1.11.0
+dotnet add package Packvium --version 1.12.0
 ```
 
 The package targets **.NET 8** (`net8.0`) and **.NET 10** (`net10.0`), and has no runtime
@@ -186,6 +189,35 @@ foreach (var text in new[] { "12 3/8 in", "+5 mm", "0012.50 cm", "1e3 mm", ".5 i
 // ".5 in": wrong_type, invalid decimal or fraction: .5
 ```
 
+A unit belongs to its kind. A length takes `mm`, `cm`, `m`, `in`, `inch`, `inches`, `ft`,
+`tick` or `ticks`, a weight `mg`, `g`, `kg`, `oz`, `lb`, `lbs`, `tick` or `ticks`, in any ASCII case, and a weight
+unit on a length, or a length unit on a weight, is `wrong_type`. Only the six ASCII spaces
+(space, tab, line feed, vertical tab, form feed and carriage return) are trimmed from either end
+of a measure, so one padded with U+00A0 or another non-ASCII space is `wrong_type`; inside the
+number U+00A0 reads as a space, so `"2\u00a01/2 in"` is 2 1/2 inches, but it does not separate a
+number from its unit (`"100\u00a0mm"` is `wrong_type`). A fraction's numerator
+and denominator are read exactly up to 64 significant digits each, past any 64- or 128-bit
+integer, and only the tick count it rounds to must fit the ceilings:
+
+```csharp
+using Packvium.Units;
+
+foreach (var (label, text) in new[] { ("mixed number", "2\u00a01/2 in"), ("padded", "\u00a0100 mm"), ("weight unit", "100 kg") })
+{
+    try
+    {
+        Console.WriteLine($"{label}: {Length.Parse(text).Ticks} ticks");
+    }
+    catch (UnitRefusal refusal)
+    {
+        Console.WriteLine($"{label}: {refusal.Reason}");
+    }
+}
+// mixed number: 1016000 ticks
+// padded: wrong_type
+// weight unit: wrong_type
+```
+
 Money has one ceiling too, 2^53 - 1 minor units, the largest integer every binding holds
 exactly. A `rate_table` whose top bracket, at the larger of its price and the minimum charge
 with the fuel surcharge rounded up, passes it is refused as `above_maximum` at the rate table,
@@ -214,6 +246,34 @@ catch (InvalidRequestException refusal)
     // invalid_request: /containers/0/rate_table: must price its top bracket at most 9007199254740991 minor units with the fuel surcharge
 }
 ```
+
+The ceiling holds for sums too. Take the dearest containers the request can open, as many as it
+has items and no more of a type than its `quantity`: their `cost_minor`, or the price of a box
+cut to measure, must come to at most 2^53 - 1 in all, and so must the top brackets of their
+rate tables. Otherwise the request is `above_maximum` at `/containers`, on the JSON path and on
+objects alike:
+
+```csharp
+using Packvium.Domain;
+using Packvium.Packing;
+
+try
+{
+    new Packer().Pack(
+        [new Item("cube", Dimensions.Mm("50", "50", "50"), quantity: 2)],
+        [new Container("box", Dimensions.Mm("100", "100", "100"), costMinor: 5_000_000_000_000_000)]);
+}
+catch (InvalidRequestException refusal)
+{
+    Console.WriteLine($"{refusal.Reason} {refusal.Field}");   // above_maximum /containers
+    Console.WriteLine(refusal.Message);
+    // invalid_request: /containers: must cost at most 9007199254740991 minor units in all across the containers the items can open
+}
+```
+
+Every integer field a commerce document reads, quantities and amounts alike, must lie within
+plus or minus 2^53 - 1 and be written as a JSON integer; anything else is refused as
+`expected an exact integer` before any arithmetic runs.
 
 Every closed vocabulary of the schema is refused as `not_allowed` at its pointer: rotations,
 `shape_type`, `ground_contact_rule`, `configuration.solvers`, the output and dimensional-weight
@@ -1070,25 +1130,44 @@ The same input and seed always give the same result, on every machine and every 
 - **Checked answers.** An independent validator checks every solution again, with logic
   separate from the search, and every item that was not placed comes back with a reason code
   and the level of proof behind it.
+- **One order for what is left out.** `unpacked_items`, and `PackingResult.Unpacked`, list
+  items in the order the request gives them and the instances of one item by their number, in
+  the answer and in every alternative. Which instances a search leaves out is its own choice;
+  the order it reports them in is not:
+
+```csharp
+using Packvium.Domain;
+using Packvium.Packing;
+
+var leftOver = new Packer().Pack(
+    [new Item("wide", Dimensions.Mm("300", "50", "50")),
+     new Item("cube", Dimensions.Mm("50", "50", "50"), quantity: 2),
+     new Item("tall", Dimensions.Mm("50", "50", "300"), quantity: 2)],
+    [new Container("box", Dimensions.Mm("100", "100", "100"), quantity: 1)]);
+foreach (var unpacked in leftOver.Unpacked)
+{
+    Console.WriteLine(unpacked.Instance.Id);   // wide#1, then tall#1, then tall#2
+}
+```
 
 ## Guarantees
 
 The guarantees are the same as in every Packvium engine, and
-[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.11.0/docs/GUARANTEES.md)
+[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.12.0/docs/GUARANTEES.md)
 states them. Every release of this package is checked against the shared Packvium conformance
 corpus for that version, which lives outside this repository:
 
-- **Packing.** All 488 packing requests with a recorded answer give the reference engine's
-  result byte for byte in canonical form, the optimality bound and gap included, and all 20
+- **Packing.** All 489 packing requests with a recorded answer give the reference engine's
+  result byte for byte in canonical form, the optimality bound and gap included, and all 21
   requests that must be refused are refused with the expected message. Every case of the shared
   objective-bound and nested-beam scenes gives its answer.
-- **Everything built from a result.** The execution plan of every one of those 488 results,
-  all 513 operational-artifact cases (JSON, CSV and HTML, or the expected error code), all 152
+- **Everything built from a result.** The execution plan of every one of those 489 results,
+  all 514 operational-artifact cases (JSON, CSV and HTML, or the expected error code), all 153
   plan-revision cases and all six operator-lock cases give the reference engine's bytes.
-- **Requests and commerce.** All 410 malformed requests are refused with the reference engine's
+- **Requests and commerce.** All 420 malformed requests are refused with the reference engine's
   code, reason, field and message, built as JSON and, wherever objects can hold them, as
-  objects, and all 81 commerce cases give its answer.
-- **Warnings and reasons.** The 3 cases that pin the unsupported-placements warning and the 12
+  objects, and all 83 commerce cases give its answer.
+- **Warnings and reasons.** The 3 cases that pin the unsupported-placements warning and the 13
   that pin an unpacked reason give the expected warning and reasons.
 - **Result validation.** `ResultValidation.Validate` gives the reference validator's issues, or
   its refusal, on every case of the shared full result-validation suite. Every
@@ -1119,7 +1198,7 @@ conformance corpus reaches:
 ## Versioning
 
 The package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and each
-version matches the Packvium release of the same number: 1.11.0 here passes the 1.11.0
+version matches the Packvium release of the same number: 1.12.0 here passes the 1.12.0
 conformance corpus. The request and result formats, status codes and the objective vector are
 frozen for all of 1.x. What changed in each release is in the
 [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md).

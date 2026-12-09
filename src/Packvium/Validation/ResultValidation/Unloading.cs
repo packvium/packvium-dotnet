@@ -13,7 +13,11 @@ namespace Packvium.Validation.ResultChecks;
 /// </summary>
 internal static class Unloading
 {
-    /// <summary>O(s · d² · n) for s stops, d items due at a stop and n placements.</summary>
+    /// <summary>
+    /// O(n^2 · e) over a route for n placements and e exit directions: each stop counts the blockers in
+    /// every exit of the items due there once, in O(d · n · e) for d of them, then each removal lowers
+    /// those counts in O(d · e), where re-testing every due item against every present one cost O(n^3 · e).
+    /// </summary>
     public static void Check(JsonValue packed, ImmutableArray<Entry> entries, SupportGraph graph, ImmutableArray<BigInteger> container,
         ImmutableArray<string> doors, List<ResultIssue> issues)
     {
@@ -35,10 +39,11 @@ internal static class Unloading
         foreach (var stop in DistinctStops(stops))
         {
             var due = stops.Where(pair => Json.PyEquals(pair.Value, stop) && present.Contains(pair.Key)).Select(pair => pair.Key).ToHashSet();
+            var exits = ExitBlockers(due, entries, present, container, directions);
             while (due.Count > 0)
             {
                 var removable = due
-                    .Where(item => !graph.DirectAbove[item].Overlaps(present) && HasClearExit(item, entries, present, container, directions))
+                    .Where(item => !graph.DirectAbove[item].Overlaps(present) && exits[item].Any(exit => exit.Blockers == 0))
                     .ToList();
                 if (removable.Count == 0)
                 {
@@ -50,6 +55,7 @@ internal static class Unloading
                 var chosen = removable.MinBy(item => entries[item].Id, idOrder);
                 present.Remove(chosen);
                 due.Remove(chosen);
+                LowerExitBlockers(exits, entries[chosen].Envelope, due);
             }
         }
     }
@@ -61,14 +67,48 @@ internal static class Unloading
         return Json.Sorted(stops.OrderBy(pair => pair.Key).Select(pair => pair.Value).Where(stop => seen.Add(Json.HashKey(stop))));
     }
 
-    /// <summary>Whether the entry can slide straight out through one of the walls without passing through any present entry.</summary>
-    private static bool HasClearExit(int item, ImmutableArray<Entry> entries, HashSet<int> present, ImmutableArray<BigInteger> container,
-        ImmutableArray<string> directions) =>
-        directions.Any(direction =>
+    /// <summary>
+    /// How many present entries stand in each exit of every entry due at this stop. An exit that is
+    /// clear stays clear as entries leave, so each count gives the verdict a fresh sweep would.
+    /// </summary>
+    private static Dictionary<int, Exit[]> ExitBlockers(HashSet<int> due, ImmutableArray<Entry> entries, HashSet<int> present,
+        ImmutableArray<BigInteger> container, ImmutableArray<string> directions)
+    {
+        var exits = new Dictionary<int, Exit[]>(due.Count);
+        foreach (var item in due)
         {
-            var region = SweptRegion(entries[item].Envelope, container, direction);
-            return !present.Any(other => other != item && region.Intersects(entries[other].Envelope));
-        });
+            exits[item] = [.. directions.Select(direction =>
+            {
+                var region = SweptRegion(entries[item].Envelope, container, direction);
+                return new Exit(region, present.Count(other => other != item && region.Intersects(entries[other].Envelope)));
+            })];
+        }
+        return exits;
+    }
+
+    /// <summary>An entry with <paramref name="removed"/> as its envelope left: every exit of <paramref name="due"/> it stood in is one blocker lighter.</summary>
+    private static void LowerExitBlockers(Dictionary<int, Exit[]> exits, Cuboid removed, HashSet<int> due)
+    {
+        foreach (var item in due)
+        {
+            var itemExits = exits[item];
+            for (var direction = 0; direction < itemExits.Length; direction++)
+            {
+                if (itemExits[direction].Region.Intersects(removed))
+                {
+                    itemExits[direction].Blockers--;
+                }
+            }
+        }
+    }
+
+    /// <summary>One exit's swept region and how many present entries still stand in it.</summary>
+    private struct Exit(Cuboid region, int blockers)
+    {
+        public Cuboid Region { get; } = region;
+
+        public int Blockers { get; set; } = blockers;
+    }
 
     /// <summary>The region between the envelope's own face and the matching container wall along a direction.</summary>
     private static Cuboid SweptRegion(Cuboid envelope, ImmutableArray<BigInteger> container, string direction)

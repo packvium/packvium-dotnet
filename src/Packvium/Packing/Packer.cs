@@ -75,7 +75,9 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
             extensions.Solvers, extensions.ContainerSelector);
         var portfolio = orchestrator.Solve(fixedLoad.Free, request.Containers, config, deadline, fixedLoad.Containers);
         var scorer = solutionScorer ?? ObjectiveScorers.Resolve(config.Objective, config);
-        var ranked = portfolio.Solutions.Select(raw => Ranked(raw, portfolio, request, scorer, deadline, objectiveBound))
+        var requestOrder = RequestOrder(request.Items);
+        var ranked = portfolio.Solutions
+            .Select(raw => Ranked(raw, portfolio, request, scorer, deadline, objectiveBound, requestOrder))
             .ToList();
         if (ranked.Count == 0)
         {
@@ -175,8 +177,29 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
               + "set configuration.minimum_support_ratio above 0 to require support";
     }
 
+    /// <summary>Each item type's position in the request, by id. O(items).</summary>
+    private static Dictionary<string, int> RequestOrder(IReadOnlyList<Item> items)
+    {
+        var order = new Dictionary<string, int>(items.Count, StringComparer.Ordinal);
+        for (var index = 0; index < items.Count; index++)
+        {
+            order[items[index].Id] = index;
+        }
+        return order;
+    }
+
+    /// <summary>
+    /// <paramref name="unpacked"/> in the order the request listed the items, each item's instances by
+    /// number. Every engine reports this order, whichever search left the items out and in whichever
+    /// order it gave up on them; which instances are left out is the search's own. A stable sort,
+    /// O(u log u) for u unpacked instances.
+    /// </summary>
+    private static ImmutableArray<UnpackedItem> InRequestOrder(ImmutableArray<UnpackedItem> unpacked,
+        Dictionary<string, int> requestOrder) =>
+        [.. unpacked.OrderBy(entry => requestOrder[entry.Instance.Item.Id]).ThenBy(entry => entry.Instance.Sequence)];
+
     private PackingResult Ranked(RawSolution raw, PortfolioRun portfolio, PackingRequest request, ISolutionScorer scorer,
-        Deadline deadline, ImmutableArray<long>? objectiveBound)
+        Deadline deadline, ImmutableArray<long>? objectiveBound, Dictionary<string, int> requestOrder)
     {
         var score = scorer.ScoreContainers(raw.Containers, raw.Unpacked);
         var status = raw.Unpacked.IsEmpty
@@ -219,7 +242,7 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
         var metrics = new SolverMetrics(stats.CandidatePointsConsidered, stats.PlacementsAttempted,
             stats.CandidatesEvaluated, stats.CollisionChecks, stats.SupportChecks, stats.SpacePartitions,
             stats.SearchNodesExpanded);
-        return new PackingResult(status, raw.Containers, raw.Unpacked,
+        return new PackingResult(status, raw.Containers, InRequestOrder(raw.Unpacked, requestOrder),
             new AlgorithmReport(config.Profile.Value(), raw.SolverName, deadline.ElapsedMs, config.Seed, timedOut,
                 raw.EffortLimitReached, stats.CandidatesEvaluated, stats.PlacementsAttempted, metrics),
             score.Keys, warnings, termination: termination, optimality: optimality, objective: config.Objective,

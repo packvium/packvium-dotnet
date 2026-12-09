@@ -28,6 +28,29 @@ internal static class PythonText
     /// <summary><c>str.isspace</c> for one UTF-16 unit; a surrogate, paired or not, is never whitespace.</summary>
     public static bool IsSpace(char value) => !char.IsSurrogate(value) && IsSpace(new Rune(value));
 
+    /// <summary>
+    /// <c>\s</c> under <c>re.ASCII</c>, and what the measure grammar trims: space, tab, line feed,
+    /// vertical tab, form feed and carriage return. U+0085, U+00A0, U+001C..U+001F and the Unicode
+    /// spaces are not padding in a measure or a unit code.
+    /// </summary>
+    public static bool IsAsciiSpace(char value) => value is ' ' or (>= '\t' and <= '\r');
+
+    /// <summary><c>str.strip(" \t\n\r\f\v")</c>: only the six ASCII spaces. O(length).</summary>
+    public static string StripAscii(string text)
+    {
+        var start = 0;
+        var end = text.Length;
+        while (start < end && IsAsciiSpace(text[start]))
+        {
+            start++;
+        }
+        while (end > start && IsAsciiSpace(text[end - 1]))
+        {
+            end--;
+        }
+        return text[start..end];
+    }
+
     /// <summary><c>str.strip()</c> with no argument.</summary>
     public static string Strip(string text)
     {
@@ -54,10 +77,10 @@ internal static class PythonText
             : -1;
 
     /// <summary>
-    /// The lookup key <c>unit.lower().strip()</c> produces, for the purpose of finding it in an
-    /// ASCII unit table. Only ASCII capitals and the Kelvin sign (U+212A) lower to an ASCII
-    /// letter; every other character lowers to something no table contains, so it is kept as
-    /// it is and the lookup misses exactly as it does in Python.
+    /// The lookup key a unit code is read by, for the purpose of finding it in an ASCII unit table:
+    /// the six ASCII spaces trimmed, then lowered. Only ASCII capitals and the Kelvin sign (U+212A)
+    /// lower to an ASCII letter; every other character lowers to something no table contains, so
+    /// it is kept as it is and the lookup misses exactly as it does in Python.
     /// </summary>
     public static string UnitKey(string unit, bool strip)
     {
@@ -72,16 +95,15 @@ internal static class PythonText
             });
         }
         var lowered = builder.ToString();
-        return strip ? Strip(lowered) : lowered;
+        return strip ? StripAscii(lowered) : lowered;
     }
 
     /// <summary>
-    /// Whether <paramref name="text"/> matches the ASCII <paramref name="pattern"/> under
-    /// <c>re.IGNORECASE</c> for a <c>str</c> pattern, which folds more than ASCII case: the
-    /// Kelvin sign matches <c>k</c>, the long s matches <c>s</c>, and both dotted and dotless
-    /// i match <c>i</c>.
+    /// Whether <paramref name="text"/> equals the lower-case ASCII <paramref name="pattern"/> under
+    /// <c>re.IGNORECASE | re.ASCII</c>: only ASCII letters fold, so the Kelvin sign, the long s and
+    /// the dotted and dotless i match nothing.
     /// </summary>
-    public static bool EqualsIgnoreCase(string text, string pattern)
+    public static bool EqualsIgnoreAsciiCase(string text, string pattern)
     {
         if (text.Length != pattern.Length)
         {
@@ -89,7 +111,8 @@ internal static class PythonText
         }
         for (var index = 0; index < text.Length; index++)
         {
-            if (!CharMatchesIgnoreCase(text[index], pattern[index]))
+            var candidate = text[index];
+            if (candidate != pattern[index] && candidate != pattern[index] - ('a' - 'A'))
             {
                 return false;
             }
@@ -159,19 +182,4 @@ internal static class PythonText
     /// runtime's own classification, which changes between .NET releases. O(log r).
     /// </summary>
     private static bool IsPrintable(int codePoint) => codePoint < 0x7F ? codePoint >= 0x20 : !NonPrintable.Contains(codePoint);
-
-    private static bool CharMatchesIgnoreCase(char candidate, char lowerAscii)
-    {
-        if (candidate == lowerAscii || candidate == lowerAscii - ('a' - 'A'))
-        {
-            return true;
-        }
-        return (candidate, lowerAscii) switch
-        {
-            ('K', 'k') => true,
-            ('ſ', 's') => true,
-            ('İ', 'i') or ('ı', 'i') => true,
-            _ => false,
-        };
-    }
 }

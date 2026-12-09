@@ -26,7 +26,9 @@ public static class QuantityText
     /// <summary>The exact quantity <paramref name="value"/> spells. O(length of the text).</summary>
     public static Rational Parse(string value)
     {
-        var text = PythonText.Strip(value).Replace(' ', ' ');
+        // The ASCII spaces are trimmed first; a no-break space is read as a space only after that,
+        // so it may separate a mixed fraction's parts but is never padding.
+        var text = PythonText.StripAscii(value).Replace('\u00A0', ' ');
         var negative = text.StartsWith('-');
         if (TryParseMixed(text, negative, out var mixed))
         {

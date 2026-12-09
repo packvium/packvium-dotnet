@@ -53,17 +53,26 @@ internal static class RequestFieldRules
     public static void TopBracketLanded(System.Collections.Generic.IReadOnlyCollection<long> prices, long minimumCharge,
         long surchargePermille, string where)
     {
-        if (prices.Count == 0)
-        {
-            return;
-        }
-        var basePrice = (System.Numerics.BigInteger)Math.Max(prices.Max(), minimumCharge);
-        var surcharge = (basePrice * surchargePermille + 999) / 1000;
-        if (basePrice + surcharge > MaxExactMagnitude)
+        if (TopBracketLandedMinor(prices, minimumCharge, surchargePermille) > MaxExactMagnitude)
         {
             throw new InvalidRequestException("above_maximum", where,
                 $"must price its top bracket at most {MaxExactMagnitude} minor units with the fuel surcharge");
         }
+    }
+
+    /// <summary>
+    /// The most one container on this table can be billed, fuel surcharge included, exactly; zero
+    /// for a table with no prices. O(prices).
+    /// </summary>
+    public static System.Numerics.BigInteger TopBracketLandedMinor(System.Collections.Generic.IReadOnlyCollection<long> prices,
+        long minimumCharge, long surchargePermille)
+    {
+        if (prices.Count == 0)
+        {
+            return System.Numerics.BigInteger.Zero;
+        }
+        var basePrice = (System.Numerics.BigInteger)Math.Max(prices.Max(), minimumCharge);
+        return basePrice + (basePrice * surchargePermille + 999) / 1000;
     }
 
     /// <summary>The widened frame a pallet is packed in, held to the same ceiling as any box.</summary>

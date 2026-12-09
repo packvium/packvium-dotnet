@@ -64,28 +64,26 @@ public static class RouteSequence
     /// <summary>
     /// An order the placements can be removed in, starting from the full packing, without moving a
     /// still-present placement first. Each step takes the lowest removable index. Throws
-    /// <see cref="SequenceException"/> when no such order exists. O(n^3 * d) for n boxes and d
+    /// <see cref="SequenceException"/> when no such order exists. O(n^2 * d) for n boxes and d
     /// directions, plus the replay.
     /// </summary>
     public static List<int> SafeRemovalOrder(IReadOnlyList<AxisAlignedBox> boxes, Dimensions container,
         IReadOnlyList<string>? directions = null)
     {
         directions = Validated(directions);
-        var dependsOn = Children(boxes);
-        var present = Enumerable.Range(0, boxes.Count).ToHashSet();
+        var search = new RemovalSearch(boxes, container, directions);
         var order = new List<int>();
-        while (present.Count > 0)
+        while (search.Present.Count > 0)
         {
             // The lowest removable index, found by testing indices in ascending order and stopping
             // at the first, rather than testing every present one and taking the minimum.
-            var chosen = Enumerable.Range(0, boxes.Count).FirstOrDefault(index => present.Contains(index)
-                && !dependsOn[index].Overlaps(present) && ClearDirection(index, boxes, present, container, directions), -1);
+            var chosen = search.NextRemovable(Enumerable.Range(0, boxes.Count));
             if (chosen < 0)
             {
-                throw new SequenceException([.. present]);
+                throw new SequenceException([.. search.Present]);
             }
             order.Add(chosen);
-            present.Remove(chosen);
+            search.Remove(chosen);
         }
         ReplayRemovalOrder(boxes, container, order, directions);
         return order;
@@ -166,28 +164,26 @@ public static class RouteSequence
     /// <summary>
     /// An unloading order that fully empties each stop, ascending, before the next. An item with
     /// no stop is never removed but still blocks. Each step picks the lowest removable index.
-    /// O(s * n^2 * d) for s steps, n boxes and d directions.
+    /// O(n^2 * d) for n boxes and d directions.
     /// </summary>
     public static List<int> SafeRouteRemovalOrder(IReadOnlyList<AxisAlignedBox> boxes, IReadOnlyList<long?> stops,
         Dimensions container, IReadOnlyList<string>? directions = null)
     {
         directions = Validated(directions);
-        var dependsOn = Children(boxes);
-        var remaining = Enumerable.Range(0, boxes.Count).ToHashSet();
+        var search = new RemovalSearch(boxes, container, directions);
         var order = new List<int>();
         foreach (var stop in stops.Where(stop => stop is not null).Select(stop => stop!.Value).Distinct().Order())
         {
-            var due = remaining.Where(index => stops[index] == stop).ToHashSet();
+            var due = search.Present.Where(index => stops[index] == stop).ToHashSet();
             while (due.Count > 0)
             {
-                var chosen = Enumerable.Range(0, boxes.Count).FirstOrDefault(index => due.Contains(index)
-                    && !dependsOn[index].Overlaps(remaining) && ClearDirection(index, boxes, remaining, container, directions), -1);
+                var chosen = search.NextRemovable(Enumerable.Range(0, boxes.Count).Where(due.Contains));
                 if (chosen < 0)
                 {
                     throw new RouteSequenceException(stop, [.. due]);
                 }
                 order.Add(chosen);
-                remaining.Remove(chosen);
+                search.Remove(chosen);
                 due.Remove(chosen);
             }
         }

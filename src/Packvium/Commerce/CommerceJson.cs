@@ -23,8 +23,15 @@ internal static class CommerceJson
     public static ImmutableArray<JsonValue> Sequence(JsonValue? value, string path) =>
         value is JsonArray array ? array.Items : throw Fail(path, "expected a list");
 
+    /// <summary>
+    /// An exact integer within 2^53 - 1 either way: past that JavaScript has already rounded the
+    /// JSON number, so every implementation holds commerce integers to the safe ceiling, before
+    /// any quote arithmetic reads them.
+    /// </summary>
     public static BigInteger Integer(JsonValue? value, string path) =>
-        value is JsonInteger integer ? integer.Value : throw Fail(path, "expected an exact integer");
+        value is JsonInteger integer && BigInteger.Abs(integer.Value) <= CanonicalJsonWriter.MaxExactMagnitude
+            ? integer.Value
+            : throw Fail(path, "expected an exact integer");
 
     public static string Text(JsonValue? value, string path) =>
         value is JsonString text ? text.Value : throw Fail(path, "expected a string");

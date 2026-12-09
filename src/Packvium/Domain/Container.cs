@@ -109,7 +109,7 @@ public sealed class Container
         Weight? maxPayload,
         long costMinor,
         RateTable? rateTable,
-        int? quantity,
+        long? quantity,
         IEnumerable<Obstacle>? obstacles,
         IEnumerable<string>? tags,
         long? maxItems,
@@ -136,7 +136,8 @@ public sealed class Container
         MaxPayload = maxPayload;
         CostMinor = costMinor;
         RateTable = rateTable;
-        Quantity = quantity;
+        ExactQuantity = quantity;
+        Quantity = quantity is { } limit ? (int)Math.Min(limit, int.MaxValue) : null;
         Obstacles = obstacles?.ToImmutableArray() ?? [];
         MaxItems = maxItems;
         VoidFillReserveRatio = voidFillReserveRatio;
@@ -177,6 +178,14 @@ public sealed class Container
 
     /// <summary>How many of this container may be opened; null means unlimited.</summary>
     public int? Quantity { get; }
+
+    /// <summary>
+    /// The quantity as the request states it, which a JSON request may put past
+    /// <see cref="int.MaxValue"/>: <see cref="Quantity"/> holds it there, since no packing opens more
+    /// containers than it has item instances, while the admission ceilings and the objective bound
+    /// read the stated figure.
+    /// </summary>
+    internal long? ExactQuantity { get; }
 
     public ImmutableArray<Obstacle> Obstacles { get; }
 
@@ -292,7 +301,7 @@ public sealed class Container
         if (BagOrientation == FlatBag.Standing && !UprightFrame)
         {
             return new Container(Id, FlatBag.StandingDimensions(InnerDimensions), OuterDimensions, TareWeight, MaxPayload,
-                CostMinor, RateTable, Quantity, Obstacles, Tags, MaxItems, VoidFillReserveRatio, TagLimits, Metadata,
+                CostMinor, RateTable, ExactQuantity, Obstacles, Tags, MaxItems, VoidFillReserveRatio, TagLimits, Metadata,
                 MaxStackDensity, Axles, AccessDirections, Preloaded, DeformableBoundary, MadeToMeasure,
                 PalletOverhangLimit, Deck, SideGussetDepth, BottomGussetDepth, BagOrientation, uprightFrame: true);
         }
@@ -306,9 +315,16 @@ public sealed class Container
         return WithDeck(frame, new Deck(overhangX, overhangY, InnerDimensions.Length.Ticks, InnerDimensions.Width.Ticks));
     }
 
+    /// <summary>This container with <paramref name="quantity"/> as the stated quantity, past <see cref="int.MaxValue"/> too.</summary>
+    internal Container WithExactQuantity(long? quantity) =>
+        new(Id, InnerDimensions, OuterDimensions, TareWeight, MaxPayload, CostMinor, RateTable, quantity, Obstacles, Tags,
+            MaxItems, VoidFillReserveRatio, TagLimits, Metadata, MaxStackDensity, Axles, AccessDirections, Preloaded,
+            DeformableBoundary, MadeToMeasure, PalletOverhangLimit, Deck, SideGussetDepth, BottomGussetDepth, BagOrientation,
+            UprightFrame);
+
     /// <summary>This container at <paramref name="inner"/> with <paramref name="deck"/> and no overhang limit.</summary>
     internal Container WithDeck(Dimensions inner, Deck? deck) =>
-        new(Id, inner, OuterDimensions, TareWeight, MaxPayload, CostMinor, RateTable, Quantity, Obstacles, Tags,
+        new(Id, inner, OuterDimensions, TareWeight, MaxPayload, CostMinor, RateTable, ExactQuantity, Obstacles, Tags,
             MaxItems, VoidFillReserveRatio, TagLimits, Metadata, MaxStackDensity, Axles, AccessDirections, Preloaded,
             DeformableBoundary, MadeToMeasure, null, deck, SideGussetDepth, BottomGussetDepth, BagOrientation, UprightFrame);
 
@@ -341,7 +357,7 @@ public sealed class Container
 
     private Container Copy(Dimensions inner, Dimensions? outer, long costMinor, Weight tareWeight,
         ImmutableArray<Placement> preloaded) =>
-        new(Id, inner, outer, tareWeight, MaxPayload, costMinor, RateTable, Quantity, Obstacles, Tags,
+        new(Id, inner, outer, tareWeight, MaxPayload, costMinor, RateTable, ExactQuantity, Obstacles, Tags,
             MaxItems, VoidFillReserveRatio, TagLimits, Metadata, MaxStackDensity, Axles, AccessDirections, preloaded,
             DeformableBoundary, MadeToMeasure, PalletOverhangLimit, Deck, SideGussetDepth, BottomGussetDepth, BagOrientation,
             UprightFrame);
@@ -366,7 +382,7 @@ public sealed class Container
         }
         MadeToMeasure?.Admits(Triple.Of(InnerDimensions));
         MadeToMeasure?.RequireSixtyFourBitBox(Triple.Of(InnerDimensions), CostMinor, TareWeight.Ticks);
-        if (Quantity is <= 0)
+        if (ExactQuantity is <= 0)
         {
             throw new ObjectRefusal("below_minimum", "container quantity must be positive");
         }

@@ -10,7 +10,8 @@ namespace Packvium.Domain;
 /// The admission ceiling every engine refuses past, shared by the JSON rules and the object path: a
 /// length is a tick count every engine holds exactly, a box encloses no more than the optimality bound
 /// can sum, and a weight, like a container's whole payload with its tare, fits a signed 64-bit integer.
-/// Each refusal is <c>above_maximum</c> at the value's pointer. Every check is O(1) but the total, O(n).
+/// Each refusal is <c>above_maximum</c> at the value's pointer. Every check is O(1) but the
+/// totals: the weight O(n), the money O(c log c) for c container types.
 /// </summary>
 internal static class AdmissionCeiling
 {
@@ -24,6 +25,11 @@ internal static class AdmissionCeiling
     public static readonly string MaxLengthText = MaxLengthTicks.ToString(CultureInfo.InvariantCulture);
 
     public static readonly string MaxWeightText = MaxWeightTicks.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>2^53 - 1, the most money any one figure of a packing score may reach.</summary>
+    private const long MaxMoneyMinor = (1L << 53) - 1;
+
+    private static readonly string MaxMoneyText = MaxMoneyMinor.ToString(CultureInfo.InvariantCulture);
 
     private static readonly string[] Sides = ["length", "width", "height"];
 
@@ -77,6 +83,46 @@ internal static class AdmissionCeiling
         {
             throw new InvalidRequestException("above_maximum", "/items",
                 $"must weigh at most {MaxWeightText} ticks in all, with the heaviest tare");
+        }
+    }
+
+    /// <summary>
+    /// The most money the containers the items can open could sum to in a packing score, against
+    /// 2^53 - 1 minor units: container cost first, then the landed charge. Each container type is
+    /// <c>(quantity or none, dearest cost, dearest landed charge)</c>. An opened container holds at
+    /// least one item, so at most <paramref name="itemCount"/> open, and the dearest types fill that
+    /// count first, up to their quantity. The bound reads only the request, so whether a request is
+    /// refused never depends on which packing an engine found. Exact integers throughout, so no
+    /// product or running sum can wrap. O(c log c) for c container types.
+    /// </summary>
+    public static void TotalMoneyMinor(BigInteger itemCount,
+        IEnumerable<(BigInteger? Quantity, BigInteger Cost, BigInteger Landed)> containers)
+    {
+        var stock = containers.ToList();
+        RefuseAboveMoneyCeiling(itemCount, stock.Select(entry => (entry.Quantity, entry.Cost)), "must cost");
+        RefuseAboveMoneyCeiling(itemCount, stock.Select(entry => (entry.Quantity, entry.Landed)), "must bill");
+    }
+
+    private static void RefuseAboveMoneyCeiling(BigInteger itemCount,
+        IEnumerable<(BigInteger? Quantity, BigInteger Money)> containers, string verb)
+    {
+        var remaining = itemCount;
+        var total = BigInteger.Zero;
+        // A stable sort, dearest first: equally dear types sum alike in any order.
+        foreach (var (quantity, money) in containers.OrderByDescending(entry => entry.Money))
+        {
+            if (remaining.IsZero)
+            {
+                break;
+            }
+            var opened = quantity is { } limit ? BigInteger.Min(limit, remaining) : remaining;
+            total += opened * money;
+            remaining -= opened;
+        }
+        if (total > MaxMoneyMinor)
+        {
+            throw new InvalidRequestException("above_maximum", "/containers",
+                $"{verb} at most {MaxMoneyText} minor units in all across the containers the items can open");
         }
     }
 }

@@ -12,7 +12,7 @@ public sealed class WeightTests
     [InlineData("2 lbs", 7_257_477_920)]
     [InlineData("3oz", 680_388_555)]
     [InlineData("5 mg", 40_000)]
-    [InlineData("7 Kg", 56_000_000_000)]
+    [InlineData("7 KG", 56_000_000_000)]
     [InlineData("1/3", 2_666_667)]
     public void ParsesWhatTheReferenceAccepts(string text, long ticks) =>
         Assert.Equal(ticks, Weight.Parse(text).Ticks);
@@ -30,6 +30,17 @@ public sealed class WeightTests
         Assert.Equal(ounces, weight.DecimalText("oz"));
         Assert.Equal(pounds, weight.DecimalText("lb"));
         Assert.Equal(kilograms, weight.DecimalText("kg"));
+    }
+
+    /// <summary>
+    /// A unit suffix folds ASCII case only: the Kelvin sign is no <c>k</c> there, as in the reference
+    /// since 1.12.0, though a measure object's own unit code still lowers it.
+    /// </summary>
+    [Fact]
+    public void ASuffixFoldsOnlyAsciiCase()
+    {
+        Assert.Equal("wrong_type", Assert.Throws<UnitRefusal>(() => Weight.Parse("7 \u212Ag")).Reason);
+        Assert.Equal(56_000_000_000, Weight.Of("7", "\u212Ag").Ticks);
     }
 
     [Fact]
