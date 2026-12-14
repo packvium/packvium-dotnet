@@ -9,17 +9,17 @@ return identical results at the same version; Rust and JavaScript return a valid
 above the objective floor. Every release is checked against the reference engine, the Python
 package `packvium`, byte for byte.
 
-> **Version 1.12.0.** This release corresponds to Packvium 1.12.0 in the other languages, and
-> it was checked against the 1.12.0 conformance corpus: every packing request, every commerce case,
-> every execution plan, every operator-lock scenario, every operational-artifact case, every
-> malformed-request case, every plan-revision case, every case that pins the
+> **Version 1.13.0.** This release corresponds to Packvium 1.13.0 in the other languages, and
+> it was checked against the 1.13.0 conformance corpus: every packing request, every commerce
+> case, every execution plan, every operator-lock scenario, every operational-artifact case,
+> every malformed-request case, every plan-revision case, every case that pins the
 > unsupported-placements warning or an unpacked reason, every objective-bound case, and every
 > result-validation case.
 > Field names, status codes and the objective vector stay the same for all of 1.x. A release can
-> still change what an answer reports: 1.12.0 refuses a request whose containers cost more than
-> 2^53 - 1 minor units in all, and lists unpacked items in request order, so read the
-> [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md) before you upgrade.
-> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.12.0/docs/GUARANTEES.md)
+> still change what an answer reports: 1.13.0 refuses a fractional number in a commerce policy
+> value or request context, and an execution plan whose ticks or scores are not exact integers,
+> so read the [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md) before you upgrade.
+> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/GUARANTEES.md)
 > before relying on a result.
 
 ## Contents
@@ -28,6 +28,7 @@ package `packvium`, byte for byte.
 - [Quick start](#quick-start)
 - [Packing with domain objects](#packing-with-domain-objects)
 - [The JSON request API](#the-json-request-api)
+- [Errors](#errors)
 - [Constraints and objectives](#constraints-and-objectives)
 - [Optimality: the lower bound and the gap](#optimality-the-lower-bound-and-the-gap)
 - [Boxes cut to measure, flat bags and stacking groups](#boxes-cut-to-measure-flat-bags-and-stacking-groups)
@@ -35,6 +36,7 @@ package `packvium`, byte for byte.
 - [Nested packing](#nested-packing)
 - [Placement ids](#placement-ids)
 - [Validating a result](#validating-a-result)
+- [Solver profiles](#solver-profiles)
 - [Commerce](#commerce)
 - [Execution plans](#execution-plans)
 - [Operational artifacts](#operational-artifacts)
@@ -53,7 +55,7 @@ package `packvium`, byte for byte.
 ## Install
 
 ```bash
-dotnet add package Packvium --version 1.12.0
+dotnet add package Packvium --version 1.13.0
 ```
 
 The package targets **.NET 8** (`net8.0`) and **.NET 10** (`net10.0`), and has no runtime
@@ -140,12 +142,8 @@ var result = JsonApi.PackFromJson(request);
 Console.WriteLine(PythonJson.Dumps(result, sortKeys: true, indent: 2));
 ```
 
-A malformed request throws `InvalidRequestException` (an `ArgumentException`) before any
-search runs. `Code` is `invalid_request`, `Reason` one of a closed set every engine shares
-(`missing_field`, `wrong_type`, `below_minimum`, `above_maximum`, `negative_measure`,
-`invalid_unit`, `duplicate_id`, `not_allowed`, `invalid_value`), `Field` the RFC 6901 pointer to
-the bad value, and the message the same text in every engine:
-`invalid_request: /items/0/quantity: must be at least 1`. Every `minimum` of the request schema
+A request that breaks one of the rules below is refused before any search runs;
+[Errors](#errors) shows what you catch and how to read it. Every `minimum` of the request schema
 is a floor, and no length or weight may be negative.
 
 Every request is held to the same ceilings in every engine, on the JSON path and on objects:
@@ -282,9 +280,7 @@ an output unit) and a fixed placement's `orientation`. A `nesting_height` not be
 height is `invalid_value`. Without an `output` block the result is written in the request's own
 `units.length`, spelt as its code (`" Inches "` writes `in`, `tick` writes `mm`). `units` is
 closed too: `length` is its only key, so `{"length": "cm", "weight": "kg"}`, which used to read
-bare weights as grams, is refused as `not_allowed` at `/units/weight`. When a request
-breaks several rules, the first is named in this order: unsupported fields, units, output,
-configuration, each item, item ids, each container, container ids, fixed placements.
+bare weights as grams, is refused as `not_allowed` at `/units/weight`.
 
 `configuration` and its `effort_budget` are closed: a key the schema does not declare, such as
 `profile` for `solver_profile` or `top_k` for `alternatives`, is refused as `not_allowed` with
@@ -310,11 +306,7 @@ catch (InvalidRequestException refusal)
 }
 ```
 
-A key the reader does not recognise on an item or a container is still ignored. A combination
-no engine implements, such as a pallet overhang beside axles, is refused with
-`UnsupportedFeatureException` (`unsupported_feature`) rather than packed as if the field were
-absent. The other refusals a caller may want to catch by type are public too: `UnknownSolverException`, `UnknownObjectiveException` and `PolicyException`, each
-an `ArgumentException`.
+A key the reader does not recognise on an item or a container is still ignored.
 
 A request may declare its `currency`, an ISO 4217 code such as `"EUR"`, and so may each
 container's `rate_table`. The result and every alternative echo the request's code; it is never
@@ -339,6 +331,74 @@ Console.WriteLine($"{quoted.Score[1]} {quoted.Currency}");   // 900 EUR
 `JsonApi.PackFromJson(request, extensions)` also takes an `ExtensionRegistry` of your own
 rules. They are added after the rules the request's `policy` block compiles to, never put in
 their place, so code of yours cannot switch off a policy the request carries.
+
+## Errors
+
+A request that no engine may answer throws `InvalidRequestException` (`Packvium.Domain`), an
+`ArgumentException`, before anything is solved. It names the problem instead of describing it:
+
+```csharp
+using Packvium.Domain;
+using Packvium.Serialization;
+
+try
+{
+    JsonApi.PackFromJson(JsonReader.Parse("""
+        {"items": [{"id": "box", "quantity": 0, "dimensions": {"length": "50", "width": "50", "height": "50"}}],
+         "containers": [{"id": "carton", "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
+        """));
+}
+catch (InvalidRequestException refusal)
+{
+    Console.WriteLine(refusal.Code);      // invalid_request
+    Console.WriteLine(refusal.Reason);    // below_minimum
+    Console.WriteLine(refusal.Field);     // /items/0/quantity -- a JSON Pointer into your request
+    Console.WriteLine(refusal.Message);   // invalid_request: /items/0/quantity: must be at least 1
+}
+```
+
+`Reason` is one of `missing_field`, `wrong_type`, `below_minimum`, `above_maximum`,
+`negative_measure`, `invalid_unit`, `duplicate_id`, `not_allowed` or `invalid_value`, the list
+`InvalidRequestException.Reasons` holds. `Field` is an RFC 6901 JSON Pointer: `~1` stands for
+`/` and `~0` for `~` inside a key, and an empty string means the request as a whole, whose
+message is then `invalid_request: <detail>`. `Detail` is the rule in words. The message is the
+same in every Packvium engine. Branch on `Reason` and `Field`, and show the message to a person.
+
+`FixedPlacementException` (`Packvium.Domain`) is a subclass, so one `catch` covers both. Its
+`Code` is `invalid_fixed_placement` and its message `invalid_fixed_placement: <detail>`, without
+the field. The reason is `malformed` (`Field` points at the bad value), `invalid_value` (a
+`placement_id` that is not the one the entry's own fields spell, or a signed orientation on an
+item that is not a `convex_hull`) or `cannot_hold` (the fixed items are not a valid packing on
+their own, and `Field` is `/fixed_placements`).
+
+A request that breaks several rules reports the first one, in a fixed order that does not
+depend on how the request was written: an unsupported field, then `units`, `output`,
+`currency`, `configuration`, each item, the item ids, each container, the container ids and
+the fixed placements. A field or combination this engine does not implement throws
+`UnsupportedFeatureException` (`Packvium.Serialization`) before any request error. It is an
+`ArgumentException` but not an `InvalidRequestException`, and has no reason or field: its
+message starts `unsupported_feature:`, the constant `UnsupportedFeatureException.Code`, and
+names what is refused. Every field the schema names is implemented, so only combinations no
+engine answers reach it, such as a `pallet_overhang_limit` beside axles
+(`container.pallet_overhang_limit+axles`).
+
+An unknown `objective`, access direction or `configuration.solvers` entry in a JSON request is
+refused with reason `not_allowed` and the JSON Pointer of the bad value. Built in C#, the same
+mistakes keep their own types: `UnknownObjectiveException`, `InvalidDirectionException` (code
+`invalid_direction`) and `UnknownSolverException`. `PolicyException` is a policy the engine
+cannot honour exactly as written. A constructor's own refusal is an `ObjectRefusal`, as
+[Packing with domain objects](#packing-with-domain-objects) shows.
+
+The commerce API throws `CommerceInputException` (`Packvium.Commerce`) for a tariff document or
+quote request that is not well formed; see [Commerce](#commerce). Unlike the request errors it
+derives from `Exception`, not `ArgumentException`.
+[docs/ERRORS.md](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/ERRORS.md)
+lists every reason, the order and how to handle each case.
+
+A request that is valid but does not fit completely is not an error: the result lists what
+was left out, and why, in `unpacked_items`.
+[`Errors.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Errors.cs) turns
+all of these into a useful answer, the way a web handler would.
 
 ## Constraints and objectives
 
@@ -797,6 +857,36 @@ foreach (var issue in ResultValidation.Validate(request, result))
 }
 ```
 
+## Solver profiles
+
+`solver_profile` in JSON, or the `SolverProfile` on a `PackingConfig`, picks how hard the
+search tries:
+
+| Profile | What it runs |
+| --- | --- |
+| `fast` | One ordering and one solver, plus one homogeneous-block start when the order has more than one item type. |
+| `balanced` (default) | The extreme-point and layer searches over several item orderings, plus a homogeneous-block start. |
+| `quality` | More orderings, more searches (homogeneous blocks, extreme points, maximal spaces, layers), a beam over container plans, and exact search for small orders. Slower. |
+| `exact_small` | Bounded exact search when the order has at most `exact_item_limit` items (7, counting quantity). Above that, the `balanced` searches without its block start. |
+
+Over JSON every profile defaults to `time_limit_ms` 1000, eight orderings (one under `fast`)
+and `alternatives: 3`, the winner included. JSON `quality` also raises the candidates per item
+and the beam width to 16, and the container-plan node limit to 100,000.
+
+The factory methods set more per profile. `PackingConfig.Fast()`, `.Balanced()`, `.Quality()`
+and `.ExactSmall()` default to 200, 1000, 5000 and 10000 ms (`timeLimitMs`). `Fast()` keeps 1
+ranked answer, and `Quality()` runs 24 orderings and keeps 5 (`topK`), with the JSON `quality`
+breadth. `new PackingConfig(...)` starts from the JSON defaults without that breadth, so
+`new PackingConfig(SolverProfile.Quality)` searches with one candidate per item and no beam
+unless you set `maxCandidatesPerItem`, `containerPlanBeamWidth` and `containerPlanNodeLimit`.
+So `"solver_profile": "quality"` in JSON searches less than `PackingConfig.Quality()` unless you
+set `multi_start_orders`, `alternatives` and `time_limit_ms` to match.
+
+An `effort_budget` (`new PackingConfig(effortBudget: new EffortBudget(MaxSearchNodes: 20_000))`
+in C#) makes any profile reproducible; see [Determinism](#determinism). The cross-engine detail
+is in
+[docs/GUIDE.md](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/GUIDE.md#choosing-a-solver-profile).
+
 ## Commerce
 
 `Packvium.Commerce.CommerceApi` prices a shipment, evaluates an eligibility policy and
@@ -1070,7 +1160,7 @@ on standard output. `validate` takes `{"request", "result"}` pairs of JSON text 
 
 ## Examples
 
-[`examples/`](https://github.com/packvium/packvium-dotnet/tree/main/examples) has twenty-one
+[`examples/`](https://github.com/packvium/packvium-dotnet/tree/main/examples) has twenty-three
 examples, one file each, that you can read from top to bottom. Run one by name, or all of
 them in turn:
 
@@ -1089,11 +1179,13 @@ have failed you.
 | [`Basic.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Basic.cs) | `-- basic` | The smallest useful call: items go in, placements come out. |
 | [`Checkout.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Checkout.cs) | `-- checkout` | A shop's checkout: a cart mapped onto a request and the parcels read back, with the cheapest cartons chosen. Two methods hold everything Packvium-specific. |
 | [`Fulfilment.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Fulfilment.cs) | `-- fulfilment` | An order from paid to labelled: a policy rule picks the service, the order is packed under its constraints, `ResultValidation.Validate` checks the plan, and each parcel is priced from a pinned tariff. |
-| [`Objectives.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Objectives.cs) | `-- objectives` | Six of the seven objectives (all but `maximum_volume`), on loads where they choose differently, including the rate card that makes the heavier shipment the cheaper one, a rate card's `currency`, and the lower bound that proves the value left behind is the least possible. |
-| [`Constraints.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Constraints.cs) | `-- constraints` | Upright-only, floor-only, non-stackable, top-load limits and tags that keep two items apart, plus how to read why an item was refused, and a crate allowed past the pallet deck by `pallet_overhang_limit`. |
+| [`Objectives.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Objectives.cs) | `-- objectives` | All seven objectives, on loads where they choose differently, including the rate card that makes the heavier shipment the cheaper one, a rate card's `currency`, the lower bound that proves the value left behind is the least possible, and `maximum_volume` leaving more items behind to load more volume. |
+| [`Constraints.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Constraints.cs) | `-- constraints` | Upright-only, floor-only, non-stackable, top-load limits and tags that keep two items apart, plus how to read why an item was refused, a crate allowed past the pallet deck by `pallet_overhang_limit`, a plank held to one supporter by `ground_contact_rule`, and a floor-loading limit set by `max_stack_density`. |
+| [`StackingGroups.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/StackingGroups.cs) | `-- stacking_groups` | Which goods may rest directly on which: `stacking_group` and `accepts_stacking_groups` keeping a drum off a glass crate, the `stacking_group_incompatible` issue `ResultValidation.Validate` reports, an unclassified item refused, and a carton in between that makes the stack legal. |
+| [`Policy.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Policy.cs) | `-- policy` | Named, versioned eligibility rules in the request's `policy`: `separate_tags` everywhere, `require_container_tag` only at one `facility`, a facility left unstated, and a refusal that cites its rule as `id@version`. |
 | [`Units.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Units.cs) | `-- units` | Why there are no floats: fractional inches, exact ticks, and the one tick between a fit and a refusal. |
 | [`Serialization.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Serialization.cs) | `-- serialization` | The request as JSON, the result in full, and which mistakes are refused and which are ignored. |
-| [`Shapes.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Shapes.cs) | `-- shapes` | Items that do not fill their box: wedges sharing a crate as `convex_hull`, two copies of one wedge that need a signed rotation such as `-L-W+H`, a cushion that compresses until the crush limit refuses it, and a gusseted bag that holds a layer more than a flat one. |
+| [`Shapes.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Shapes.cs) | `-- shapes` | Items that do not fill their box: wedges sharing a crate as `convex_hull`, two copies of one wedge that need a signed rotation such as `-L-W+H`, a cushion that compresses until the crush limit refuses it, a gusseted bag that holds a layer more than a flat one, and a pouch standing on its `bottom_gusset_depth`, with its `achieved_dimensions` in the standing frame. |
 | [`Nested.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Nested.cs) | `-- nested` | Units go into cartons and cartons go onto a pallet, in one call, and `level_beam_width` letting the pallet pick a dearer carton set that packs better. |
 | [`Commerce.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Commerce.cs) | `-- commerce` | Rate a shipment, apply an eligibility rule and pin a catalog version. |
 | [`Extensions.cs`](https://github.com/packvium/packvium-dotnet/blob/main/examples/Extensions.cs) | `-- extensions` | A rule the request has no field for, a ranking of your own, and what you give up by writing them. |
@@ -1153,7 +1245,7 @@ foreach (var unpacked in leftOver.Unpacked)
 ## Guarantees
 
 The guarantees are the same as in every Packvium engine, and
-[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.12.0/docs/GUARANTEES.md)
+[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/GUARANTEES.md)
 states them. Every release of this package is checked against the shared Packvium conformance
 corpus for that version, which lives outside this repository:
 
@@ -1198,7 +1290,7 @@ conformance corpus reaches:
 ## Versioning
 
 The package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and each
-version matches the Packvium release of the same number: 1.12.0 here passes the 1.12.0
+version matches the Packvium release of the same number: 1.13.0 here passes the 1.13.0
 conformance corpus. The request and result formats, status codes and the objective vector are
 frozen for all of 1.x. What changed in each release is in the
 [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md).

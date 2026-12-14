@@ -26,12 +26,34 @@ internal static class CommerceJson
     /// <summary>
     /// An exact integer within 2^53 - 1 either way: past that JavaScript has already rounded the
     /// JSON number, so every implementation holds commerce integers to the safe ceiling, before
-    /// any quote arithmetic reads them.
+    /// any quote arithmetic reads them. A whole number written as a float (<c>2.0</c>) is that
+    /// integer, because JavaScript cannot tell <c>2.0</c> from <c>2</c> once the JSON is parsed.
     /// </summary>
-    public static BigInteger Integer(JsonValue? value, string path) =>
-        value is JsonInteger integer && BigInteger.Abs(integer.Value) <= CanonicalJsonWriter.MaxExactMagnitude
-            ? integer.Value
-            : throw Fail(path, "expected an exact integer");
+    public static BigInteger Integer(JsonValue? value, string path) => value switch
+    {
+        JsonInteger integer when BigInteger.Abs(integer.Value) <= CanonicalJsonWriter.MaxExactMagnitude => integer.Value,
+        JsonFloat number when double.IsInteger(number.Value)
+            && BigInteger.Abs(new BigInteger(number.Value)) <= CanonicalJsonWriter.MaxExactMagnitude => new BigInteger(number.Value),
+        _ => throw Fail(path, "expected an exact integer"),
+    };
+
+    /// <summary>
+    /// A predicate value or context entry with every number in it held to <see cref="Integer"/>.
+    /// Strings, booleans and null pass through; lists and objects are walked, an object's keys in
+    /// code-point order, so the first refusal is the same one in every engine. O(size of the value).
+    /// </summary>
+    public static JsonValue? ExactValue(JsonValue? value, string path) => value switch
+    {
+        JsonInteger or JsonFloat => new JsonInteger(Integer(value, path)),
+        JsonArray array => new JsonArray([.. array.Items.Select((entry, index) => ExactValue(entry, $"{path}[{index}]")!)]),
+        JsonObject members => ExactObject(members, path),
+        _ => value,
+    };
+
+    /// <summary><see cref="ExactValue"/> for an object, which stays an object.</summary>
+    public static JsonObject ExactObject(JsonObject members, string path) =>
+        new(members.Keys.Order(CodePointComparer.Instance).Select(key =>
+            new KeyValuePair<string, JsonValue>(key, ExactValue(members.Require(key), $"{path}[{PythonText.Repr(key)}]")!)));
 
     public static string Text(JsonValue? value, string path) =>
         value is JsonString text ? text.Value : throw Fail(path, "expected a string");

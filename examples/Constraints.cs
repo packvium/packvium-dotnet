@@ -142,6 +142,37 @@ public static class Constraints
                                   + $" support_ratio {((JsonString)placement.Require("support_ratio")).Value}");
             }
         }
+
+        // groundContactRule says how many items an item above the floor may rest on: "single"
+        // means exactly one supporter, "multiple" at least two, and "covered" puts all four base
+        // corners over supporters. The default checks nothing. A plank spans the shelf and two
+        // blocks fill its floor: with no rule the plank bridges both blocks; under "single" that
+        // is two supporters, so the plank moves to a shelf of its own. mustBeOnFloor on the blocks
+        // keeps the solver from laying the plank down first.
+        Container[] span = [new("span", Dimensions.Mm("400", "100", "150"), maxPayload: Weight.Parse("40 kg"))];
+        var blocks = new Item("block", Dimensions.Mm("200", "100", "100"), Weight.Parse("2 kg"), quantity: 2, mustBeOnFloor: true);
+        var plank = Dimensions.Mm("400", "100", "40");
+        Compare("ground_contact_rule: a plank across two blocks, then allowed one supporter",
+            [blocks, new Item("plank", plank, Weight.Parse("1 kg"))],
+            [blocks, new Item("plank", plank, Weight.Parse("1 kg"), groundContactRule: "single")],
+            span);
+
+        // maxStackDensity is a container rule: the weight any unit may bear through its own
+        // footprint, itself included, per square metre. The tins are those of the
+        // max_stacked_items pair above, 800 g on a 150 x 150 mm footprint (0.0225 m2). Three high,
+        // the bottom tin carries 2.4 kg, which is 106.7 kg/m2; four high it carries 3.2 kg, which
+        // is 142.2 kg/m2. So a 120 kg/m2 limit stops each column at three, as the item cap did,
+        // but for a reason that scales with weight rather than count.
+        Console.WriteLine("\nmax_stack_density");
+        foreach (var (label, density) in (ValueTuple<string, Weight?>[])[("no limit", null), ("120 kg per m2", Weight.Parse("120 kg"))])
+        {
+            Container floor = new("column", Dimensions.Mm("160", "160", "600"), maxPayload: Weight.Parse("40 kg"),
+                maxStackDensity: density);
+            var outcome = new Packer(PackingConfig.Balanced(timeLimitMs: SafetyFuseMs))
+                .Pack([new Item("tin", tin, Weight.Parse("800 g"), quantity: 5)], [floor]);
+            var heights = outcome.Containers.Select(packed => (long)packed.Placements.Length);
+            Console.WriteLine($"  {label + ":",-16} {outcome.Containers.Length} column(s), tins per column {Python.IntegerList(heights)}");
+        }
     }
 
     private static string Value(JsonObject measures, string axis) =>

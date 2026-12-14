@@ -15,9 +15,9 @@ namespace Packvium.Examples;
 ///     dotnet run --project examples -- objectives
 ///
 /// Every objective is an exact integer vector compared lexicographically, lower first. Six of
-/// the seven put "how many items were left behind" first; <c>maximum_volume</c> puts the share
-/// of the requested volume left behind first, ahead of the count. This example shows six of
-/// the seven objectives (all but <c>maximum_volume</c>).
+/// the seven put "how many items were left behind" first, so no objective leaves an item behind
+/// to save money; the one exception is <c>maximum_volume</c>, which puts the share of the
+/// requested volume left behind first, ahead of the count. Ratios are parts per million.
 /// </summary>
 public static class Objectives
 {
@@ -101,14 +101,32 @@ public static class Objectives
         var left = result.Unpacked.Select(u => u.Instance.Item.Id).Order(StringComparer.Ordinal);
         Console.WriteLine($"maximum_value     packed: {Python.List(kept)} left behind: {Python.List(left)}");
 
-        // Every objective above except the two weight-priced ones states a lower bound on its
-        // score: no packing that obeys the request can score below it. Here the bound equals the
+        // Every objective above states a lower bound on its score: no packing that obeys the
+        // request can score below it. Here the bound equals the
         // score, so no packing could leave less value behind. The status stays best_found rather
         // than optimal only because two items were left out; a result short of its bound carries
         // the gap instead (gap_key, absolute_gap, relative_gap).
         var bound = (IEnumerable<long>)result.Optimality.Attributes.First(attribute => attribute.Key == "lower_bound").Value;
         Console.WriteLine($"maximum_value     {result.Optimality.Code} bound: {Python.IntegerList(bound)} "
                           + $"score: {Python.IntegerList(result.Score)}");
+
+        // maximum_volume: load the most cubic metres, even at the cost of more items left behind.
+        // Its first key is the unpacked share of the volume, in parts per million, not the
+        // unpacked count. The one crate holds either the long case or the three short ones:
+        // default keeps the count of unpacked items lowest and leaves the long case;
+        // maximum_volume keeps the unpacked volume lowest and leaves the three short ones.
+        Item[] loads =
+        [
+            new("long", Dimensions.Mm("200", "100", "100"), Weight.Parse("1 kg")),
+            new("short", Dimensions.Mm("100", "100", "50"), Weight.Parse("1 kg"), quantity: 3),
+        ];
+        Container[] oneCrate = [new("crate", Dimensions.Mm("200", "100", "100"), maxPayload: Weight.Parse("20 kg"), quantity: 1)];
+        foreach (var objective in (string[])["default", "maximum_volume"])
+        {
+            var outcome = new Packer(new PackingConfig(objective: objective, timeLimitMs: SafetyFuseMs)).Pack(loads, oneCrate);
+            var leftBehind = outcome.Unpacked.Select(u => u.Instance.Item.Id).Order(StringComparer.Ordinal);
+            Console.WriteLine($"{objective,-17} left behind: {Python.List(leftBehind)} score: {Python.IntegerList(outcome.Score)}");
+        }
     }
 
     private static string Solve(PackingConfig config, IEnumerable<Container> containers)

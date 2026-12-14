@@ -176,7 +176,7 @@ public sealed class CommerceDocument
                 Enum(PolicyVocabulary.Scopes, "PolicyScope", fields.Get("scope"), entryPath + ".scope"),
                 Text(fields.Get("field"), entryPath + ".field"),
                 Enum(PolicyVocabulary.Operators, "PolicyOperator", fields.Get("operator"), entryPath + ".operator"),
-                fields.Get("value"))));
+                ExactValue(fields.Get("value"), entryPath + ".value"))));
         }
         return predicates.MoveToImmutable();
     }

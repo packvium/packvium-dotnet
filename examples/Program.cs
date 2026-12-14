@@ -20,6 +20,8 @@ public static class Program
         ["fulfilment"] = Fulfilment.Run,
         ["objectives"] = Objectives.Run,
         ["constraints"] = Constraints.Run,
+        ["stacking_groups"] = StackingGroups.Run,
+        ["policy"] = Policy.Run,
         ["units"] = Units.Run,
         ["serialization"] = Serialization.Run,
         ["shapes"] = Shapes.Run,
