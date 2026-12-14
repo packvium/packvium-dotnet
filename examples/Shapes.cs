@@ -16,8 +16,9 @@ namespace Packvium.Examples;
 /// exact integer separating-axis test on the vertices. <c>compressible</c> says how much of
 /// its height an item may give up under the load above it, and where it is crushed instead.
 /// Both are opt-in, and refused rather than approximated wherever an engine cannot honour them.
-/// The last section is a container rather than an item: a bag whose sides fold out
-/// (<c>gusseted_bag</c>) holds a thicker load than a flat one of the same width.
+/// The last two sections are containers rather than items: a bag whose sides fold out
+/// (<c>gusseted_bag</c>) holds a thicker load than a flat one of the same width, and a pouch
+/// with a bottom gusset can stand up on it.
 /// </summary>
 public static class Shapes
 {
@@ -64,7 +65,49 @@ public static class Shapes
         Console.WriteLine("\ndeformable_boundary -- one pouch, flat and gusseted");
         Summarise("flat_bag", Pouch("{\"kind\": \"flat_bag\"}"));
         Summarise("gusseted_bag, 25 mm", Pouch("{\"kind\": \"gusseted_bag\", \"side_gusset_depth\": \"25\"}"));
+
+        // A bottom gusset is one panel of depth K folded into the closed end of the bag. Opened,
+        // it lets the pouch stand on it: "orientation": "standing" inside deformable_boundary (on
+        // a Container, bottomGussetDepth and bagOrientation). Standing needs a bottom gusset, so
+        // one without it is refused. Standing turns the frame: the bag's length becomes the
+        // vertical axis, so the solving frame is W x H x L -- x across the bag's width, y through
+        // its depth, z up the bag. Two loops of film bound the load: a + b <= W + G round the
+        // section, and 2(b + c) <= 2L + K down the front, across the bottom and up the back.
+        // The bottles are 150 mm tall and may only stand upright (LWH). Lying flat, the pouch is
+        // 100 mm thick, so no rotation they allow fits and each is refused as rotation_restricted.
+        // Standing, the pouch is 300 mm tall: two bottles fill its 150 mm section (50 + 100); a
+        // third would need 200.
+        Console.WriteLine("\nbottom_gusset_depth: one pouch, lying flat and standing");
+        Standing("flat, 60 mm gusset", "{\"kind\": \"gusseted_bag\", \"bottom_gusset_depth\": \"60\"}");
+        Standing("standing, 60 mm gusset",
+            "{\"kind\": \"gusseted_bag\", \"bottom_gusset_depth\": \"60\", \"orientation\": \"standing\"}");
     }
+
+    private static void Standing(string label, string boundary)
+    {
+        var request = Request(
+            """
+            [{"id": "bottle", "quantity": 3, "weight": "300 g", "allowed_rotations": ["LWH"],
+              "dimensions": {"length": "50", "width": "50", "height": "150"}}]
+            """,
+            """[{"id": "pouch", "quantity": 1, "deformable_boundary": """ + boundary
+            + """, "inner_dimensions": {"length": "300", "width": "150", "height": "100"}}]""");
+        var result = JsonApi.PackFromJson(JsonReader.Parse(request));
+        var containers = ((JsonArray)result.Require("containers")).Items.Cast<JsonObject>().ToList();
+        var unpacked = ((JsonArray)result.Require("unpacked_items")).Items.Cast<JsonObject>().ToList();
+        var reasons = unpacked.Select(item => ((JsonString)item.Require("reason")).Value).Distinct().Order(StringComparer.Ordinal);
+        Console.WriteLine($"  {label,-22} {containers.Count} pouch(es), {unpacked.Count} refused {Python.List(reasons)}");
+        // achieved_dimensions is the parcel as it stands, in the standing frame: what a carrier
+        // measures, and what dimensional weight is billed on.
+        foreach (var achieved in containers.Select(container => (JsonObject)container.Require("achieved_dimensions")))
+        {
+            Console.WriteLine($"  {"",-22} achieved {Measure(achieved, "length")} x {Measure(achieved, "width")}"
+                              + $" x {Measure(achieved, "height")} mm (across, deep, tall)");
+        }
+    }
+
+    private static string Measure(JsonObject measures, string axis) =>
+        ((JsonString)((JsonObject)measures.Require(axis)).Require("value")).Value;
 
     private static string TwoCopies(string? rotations) => Request(
         "[" + Wedge("wedge", LowerWedge, quantity: 2, rotations) + "]", Crate("100", "100", "100"));

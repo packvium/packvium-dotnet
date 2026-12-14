@@ -31,7 +31,7 @@ public sealed class ConformanceTests(ITestOutputHelper output)
         {
             directory = directory.Parent;
         }
-        return directory is null ? string.Empty : Path.Combine(directory.FullName, ".corpus", "v1.12.0");
+        return directory is null ? string.Empty : Path.Combine(directory.FullName, ".corpus", "v1.13.0");
     }
 
     [Fact]
@@ -85,6 +85,58 @@ public sealed class ConformanceTests(ITestOutputHelper output)
         output.WriteLine($"execution plans: {covered - mismatches.Count} of {covered} byte-identical to the reference "
                          + $"({goldens} goldens, {Directory.GetFiles(reference, "*.json").Length} schema-valid reference plans)");
         Assert.True(covered > 0 && mismatches.Count == 0, string.Join(", ", mismatches));
+    }
+
+    /// <summary>
+    /// The malformed results of <c>conformance/execution/malformed.json</c>, as the tag's
+    /// <c>malformed_failures</c> holds every engine to them: each case the corpus refuses must be
+    /// refused with exactly its message, and each it accepts must give the reference's plan,
+    /// written by <c>conformance/execution_reference.py</c> to <c>execution/malformed/</c>.
+    /// </summary>
+    [Fact]
+    public void EveryMalformedResultGivesTheReferenceVerdict()
+    {
+        var corpus = CorpusDirectory();
+        var cases = Path.Combine(corpus, "conformance", "execution", "malformed.json");
+        if (!File.Exists(cases))
+        {
+            Assert.Skip(CorpusAbsent(cases));
+        }
+        var malformed = (Packvium.Serialization.JsonObject)Packvium.Serialization.JsonReader.Parse(File.ReadAllBytes(cases));
+        var baseName = ((Packvium.Serialization.JsonString)malformed.Require("base")).Value;
+        var golden = (Packvium.Serialization.JsonObject)Packvium.Serialization.JsonReader.Parse(
+            File.ReadAllBytes(Path.Combine(corpus, "conformance", "golden", baseName)));
+        var records = ((Packvium.Serialization.JsonArray)malformed.Require("cases")).Items
+            .Cast<Packvium.Serialization.JsonObject>().ToList();
+        var failures = records.Select(record => MalformedFailure(corpus, golden, record)).OfType<string>().ToList();
+        output.WriteLine($"malformed results: {records.Count - failures.Count} of {records.Count} given the corpus's verdict");
+        Assert.True(records.Count > 0 && failures.Count == 0, string.Join("\n", failures));
+    }
+
+    private static string? MalformedFailure(string corpus, Packvium.Serialization.JsonObject golden,
+        Packvium.Serialization.JsonObject record)
+    {
+        var name = ((Packvium.Serialization.JsonString)record.Require("name")).Value;
+        var refused = (record.Get("refused") as Packvium.Serialization.JsonString)?.Value;
+        string plan;
+        try
+        {
+            var result = MalformedResult.Apply(golden, record);
+            plan = Packvium.Execution.ExecutionPlan.CanonicalJson(
+                Packvium.Execution.ExecutionPlan.Build(new Packvium.Serialization.JsonObject([]), result));
+        }
+        catch (Packvium.Execution.ExecutionPlanException refusal)
+        {
+            return refusal.Message == refused ? null
+                : $"{name}: refused as '{refusal.Message}'; the corpus says {(refused is null ? "accepted" : $"'{refused}'")}";
+        }
+        if (refused is not null)
+        {
+            return $"{name}: built a plan; the corpus refuses it as '{refused}'";
+        }
+        var reference = Path.Combine(corpus, "execution", "malformed", $"{name}.json");
+        return File.Exists(reference) && File.ReadAllText(reference) == plan ? null
+            : $"{name}: the plan differs from the reference's, or {reference} is missing (re-stage the corpus)";
     }
 
     /// <summary>

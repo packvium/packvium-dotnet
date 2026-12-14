@@ -60,7 +60,7 @@ public static class ExecutionPlan
             throw new ExecutionPlanException("a result without a status is not a validated result");
         }
         var containers = Sequence(result.Get("containers"));
-        var winnerScore = Sequence(result.Get("score"));
+        var winnerScore = Scores(result.Get("score"));
         var planContainers = containers
             .Select((container, index) => (JsonValue)PlanContainer(index, Mapping(container),
                 loadingOrders?.GetValueOrDefault(index)))
@@ -76,7 +76,7 @@ public static class ExecutionPlan
             ("objective", Field(result, "objective")),
             ("facts", Object(
                 ("status", Field(result, "status")),
-                ("score", new JsonArray(winnerScore)),
+                ("score", ScoreArray(winnerScore)),
                 ("feasibility", Field(result, "feasibility")),
                 ("optimality", Field(result, "optimality")),
                 ("container_count", new JsonInteger(containers.Length)))),
@@ -104,11 +104,12 @@ public static class ExecutionPlan
     /// </summary>
     public static JsonObject PlacementReference(int containerIndex, JsonValue placement)
     {
-        var fields = Mapping(placement);
-        var position = Mapping(Required(fields, "position"));
-        var itemType = Required(fields, "item_type");
-        var orientation = Required(fields, "orientation");
-        var ticks = Axes.Select(axis => (axis, (JsonValue)new JsonInteger(Ticks(Mapping(Required(position, axis))))));
+        // The reference's order of checks, so the same malformed placement names the same field.
+        var fields = ReferenceObject(placement, "placement");
+        var position = ReferenceObject(Required(fields, "position", "position"), "position");
+        var itemType = Required(fields, "item_type", "item_type");
+        var orientation = Required(fields, "orientation", "orientation");
+        var ticks = Axes.Select(axis => (axis, (JsonValue)new JsonInteger(Ticks(position, axis))));
         return Object(
             ("container_index", new JsonInteger(containerIndex)),
             ("item_type", itemType),
@@ -162,7 +163,7 @@ public static class ExecutionPlan
     private static JsonObject StepReference(int containerIndex, JsonValue placement)
     {
         var reference = PlacementReference(containerIndex, placement);
-        if (Mapping(placement).Get("placement_id") is not { } identifier)
+        if (((JsonObject)placement).Get("placement_id") is not { } identifier) // PlacementReference refused any other value
         {
             return reference;
         }
@@ -174,9 +175,9 @@ public static class ExecutionPlan
         return reference.With("placement_id", identifier);
     }
 
-    private static JsonObject Alternative(int index, ImmutableArray<JsonValue> winnerScore, JsonObject alternative)
+    private static JsonObject Alternative(int index, ImmutableArray<BigInteger> winnerScore, JsonObject alternative)
     {
-        var score = Sequence(alternative.Get("score"));
+        var score = Scores(alternative.Get("score"));
         var difference = FirstDifference(winnerScore, score);
         var text = difference is { } first
             ? $"This option differs first at objective axis {Decimal(first.Index)} ({UnnamedAxis}): "
@@ -193,7 +194,7 @@ public static class ExecutionPlan
         return Object(
             ("facts", Object(
                 ("alternative_index", new JsonInteger(index)),
-                ("score", new JsonArray(score)),
+                ("score", ScoreArray(score)),
                 ("status", Field(alternative, "status")),
                 ("first_difference", differenceFacts))),
             // Deliberately not "it lost because it is taller". The solver recorded a score, not
@@ -207,19 +208,14 @@ public static class ExecutionPlan
     /// the decision.
     /// </summary>
     private static (int Index, BigInteger Winner, BigInteger Alternative)? FirstDifference(
-        ImmutableArray<JsonValue> winner, ImmutableArray<JsonValue> loser)
+        ImmutableArray<BigInteger> winner, ImmutableArray<BigInteger> loser)
     {
         for (var index = 0; index < Math.Min(winner.Length, loser.Length); index++)
         {
-            if (winner[index] == loser[index])
+            if (winner[index] != loser[index])
             {
-                continue;
+                return (index, winner[index], loser[index]);
             }
-            if (winner[index] is not JsonInteger a || loser[index] is not JsonInteger b)
-            {
-                throw new ExecutionPlanException("score vectors are compared as integers, and an entry is not one");
-            }
-            return (index, a.Value, b.Value);
         }
         if (winner.Length != loser.Length)
         {
@@ -252,22 +248,47 @@ public static class ExecutionPlan
     /// <summary><c>dict.get(key)</c>, with an absent key written as <c>null</c>.</summary>
     private static JsonValue Field(JsonObject fields, string key) => fields.Get(key) ?? JsonNull.Instance;
 
-    private static JsonValue Required(JsonObject fields, string key) =>
-        fields.Get(key) ?? throw new ExecutionPlanException($"placement is missing a field the reference is built from: '{key}'");
+    /// <summary><c>holder[key]</c>, refused by <paramref name="path"/> inside the placement when absent; a present null is returned. O(1).</summary>
+    private static JsonValue Required(JsonObject fields, string key, string path) =>
+        fields.Get(key) ?? throw MissingField(path);
 
-    /// <summary><c>int(position[axis]["ticks"])</c>: the integer cast the reference applies before emitting a tick.</summary>
-    private static BigInteger Ticks(JsonObject scalar)
+    /// <summary>A field the reference reads members of: a null or any other non-object is missing, named by its path. O(1).</summary>
+    private static JsonObject ReferenceObject(JsonValue value, string path) => value as JsonObject ?? throw MissingField(path);
+
+    private static ExecutionPlanException MissingField(string path) =>
+        new($"placement is missing a field the reference is built from: {PythonRepr.Repr(new JsonString(path))}");
+
+    /// <summary>A coordinate in ticks, read exactly; a missing <c>ticks</c> is a missing field, not a bad value.</summary>
+    private static BigInteger Ticks(JsonObject position, string axis)
     {
-        var ticks = Required(scalar, "ticks");
-        try
-        {
-            return PythonCoercion.BigInt(ticks);
-        }
-        catch (ArgumentException error)
-        {
-            throw new ExecutionPlanException($"placement is missing a field the reference is built from: {error.Message}");
-        }
+        var path = $"position.{axis}";
+        var scalar = ReferenceObject(Required(position, axis, path), path);
+        return ExactInteger(Required(scalar, "ticks", $"{path}.ticks"), $"{path}.ticks");
     }
+
+    /// <summary>
+    /// A result's or an alternative's score: absent or null reads as empty, a list as its exact
+    /// integers, and anything else is refused rather than read -- unlike the other lists, an
+    /// empty value such as <c>0</c> or <c>""</c> too, as the reference refuses it. O(length).
+    /// </summary>
+    private static ImmutableArray<BigInteger> Scores(JsonValue? value) => value switch
+    {
+        null or JsonNull => [],
+        JsonArray array => [.. array.Items.Select(entry => ExactInteger(entry, "score"))],
+        _ => throw new ExecutionPlanException("score must be a list of exact integers"),
+    };
+
+    private static JsonArray ScoreArray(ImmutableArray<BigInteger> score) =>
+        new([.. score.Select(entry => (JsonValue)new JsonInteger(entry))]);
+
+    /// <summary>
+    /// A score entry or a coordinate in ticks, refused unless it is a JSON integer. Truncating
+    /// <c>12.7</c> to 12 would reference a placement the result does not hold, so nothing is
+    /// coerced: a float, even a whole one, a string, a boolean and null are all refused. O(1).
+    /// </summary>
+    private static BigInteger ExactInteger(JsonValue value, string what) => value is JsonInteger integer
+        ? integer.Value
+        : throw new ExecutionPlanException($"{what} must be an exact integer, got {PythonRepr.Repr(new JsonString(PythonRepr.Str(value)))}");
 
     /// <summary><c>list(value or ())</c> over a JSON array; anything else a result cannot hold there is refused.</summary>
     private static ImmutableArray<JsonValue> Sequence(JsonValue? value) => value switch

@@ -66,7 +66,9 @@ public static class CommerceApi
         {
             throw Fail("request.scope", $"unsupported policy scope {PythonText.Repr(scopeText)}");
         }
-        var context = fields.Get("context") as JsonObject ?? throw Fail("request.context", "expected an object");
+        var context = fields.Get("context") is JsonObject members
+            ? ExactObject(members, "request.context")
+            : throw Fail("request.context", "expected an object");
         try
         {
             var decision = pin == "as_of"

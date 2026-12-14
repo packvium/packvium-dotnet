@@ -97,6 +97,92 @@ public sealed partial class ExecutionPlanTests
         Assert.Equal("placement is missing a field the reference is built from: 'orientation'", error.Message);
     }
 
+    /// <summary>
+    /// A missing or non-object field is named by its path inside the placement, in the
+    /// reference's order of checks: the placement, <c>position</c>, then each axis and its
+    /// <c>ticks</c>. A present null <c>item_type</c> is carried, as it is there.
+    /// </summary>
+    [Theory]
+    [InlineData("5", "'placement'")]
+    [InlineData("""{"item_type": "cube", "orientation": "LWH", "position": null}""", "'position'")]
+    [InlineData("""{"orientation": "LWH"}""", "'position'")]
+    [InlineData("""{"item_type": "cube", "orientation": "LWH", "position": {"x": null, "y": {"ticks": 0}, "z": {"ticks": 0}}}""", "'position.x'")]
+    [InlineData("""{"item_type": "cube", "orientation": "LWH", "position": {"x": {"ticks": 0}, "y": 3, "z": {"ticks": 0}}}""", "'position.y'")]
+    [InlineData("""{"item_type": "cube", "orientation": "LWH", "position": {"x": {"ticks": 0}, "y": {"ticks": 0}}}""", "'position.z'")]
+    [InlineData("""{"item_type": "cube", "orientation": "LWH", "position": {"x": {"value": "0"}, "y": {"ticks": 0}, "z": {"ticks": 0}}}""", "'position.x.ticks'")]
+    [InlineData("""{"orientation": "LWH", "position": {"x": {"ticks": 0}, "y": {"ticks": 0}, "z": {"ticks": 0}}}""", "'item_type'")]
+    public void AMissingOrNonObjectFieldIsNamedByItsPath(string placement, string path)
+    {
+        var error = Assert.Throws<ExecutionPlanException>(() => ExecutionPlan.PlacementReference(0, JsonReader.Parse(placement)));
+        Assert.Equal($"placement is missing a field the reference is built from: {path}", error.Message);
+    }
+
+    [Fact]
+    public void ANullItemTypeIsCarried()
+    {
+        var reference = ExecutionPlan.PlacementReference(0, JsonReader.Parse(
+            """{"item_type": null, "orientation": "LWH", "position": {"x": {"ticks": 0}, "y": {"ticks": 0}, "z": {"ticks": 0}}}"""));
+        Assert.IsType<JsonNull>(reference.Require("item_type"));
+    }
+
+    /// <summary>
+    /// A score that is not a list is refused, the winner's and each alternative's -- an empty
+    /// value too, where the other lists read it as empty -- and a null one is empty.
+    /// </summary>
+    [Theory]
+    [InlineData("\"12\"")]
+    [InlineData("5")]
+    [InlineData("""{"a": 1}""")]
+    [InlineData("0")]
+    [InlineData("\"\"")]
+    [InlineData("false")]
+    [InlineData("{}")]
+    public void AScoreThatIsNotAListIsRefused(string score)
+    {
+        var winner = Json($$"""{"status": "feasible", "score": {{score}}, "containers": []}""");
+        Assert.Equal("score must be a list of exact integers",
+            Assert.Throws<ExecutionPlanException>(() => ExecutionPlan.Build(NoRequest, winner)).Message);
+        var alternative = Json($$"""{"status": "feasible", "score": [], "containers": [], "alternatives": [{"score": {{score}}}]}""");
+        Assert.Equal("score must be a list of exact integers",
+            Assert.Throws<ExecutionPlanException>(() => ExecutionPlan.Build(NoRequest, alternative)).Message);
+    }
+
+    [Fact]
+    public void ANullScoreIsEmpty()
+    {
+        var plan = ExecutionPlan.Build(NoRequest, Json("""{"status": "feasible", "score": null, "containers": []}"""));
+        Assert.Empty(((JsonArray)((JsonObject)plan.Require("facts")).Require("score")).Items);
+    }
+
+    /// <summary>
+    /// A coordinate that is not an exact integer is refused, never truncated or parsed: 12.7 read
+    /// as 12 would reference a placement the result does not hold. Messages are the reference's.
+    /// </summary>
+    [Theory]
+    [InlineData("12.7", "position.x.ticks must be an exact integer, got '12.7'")]
+    [InlineData("12.0", "position.x.ticks must be an exact integer, got '12.0'")]
+    [InlineData("\"12.5\"", "position.x.ticks must be an exact integer, got '12.5'")]
+    [InlineData("true", "position.x.ticks must be an exact integer, got 'True'")]
+    [InlineData("null", "position.x.ticks must be an exact integer, got 'None'")]
+    public void ACoordinateThatIsNotAnExactIntegerIsRefused(string ticks, string message)
+    {
+        var placement = Json(Placement("cube", 0).Replace("\"ticks\":0", $"\"ticks\":{ticks}", StringComparison.Ordinal));
+        var error = Assert.Throws<ExecutionPlanException>(() => ExecutionPlan.PlacementReference(0, placement));
+        Assert.Equal(message, error.Message);
+    }
+
+    [Theory]
+    [InlineData("[0, 1.5]", "[]", "score must be an exact integer, got '1.5'")]
+    [InlineData("[0, null]", "[]", "score must be an exact integer, got 'None'")]
+    [InlineData("[0, 1]", """[{"status": "feasible", "score": [0, "2"]}]""", "score must be an exact integer, got '2'")]
+    [InlineData("[0, 1]", """[{"status": "feasible", "score": [0, true, 5]}]""", "score must be an exact integer, got 'True'")]
+    public void AScoreEntryThatIsNotAnExactIntegerIsRefused(string score, string alternatives, string message)
+    {
+        var result = Json($$"""{"status": "feasible", "score": {{score}}, "containers": [], "alternatives": {{alternatives}}}""");
+        var error = Assert.Throws<ExecutionPlanException>(() => ExecutionPlan.Build(NoRequest, result));
+        Assert.Equal(message, error.Message);
+    }
+
     [Fact]
     public void TheLossIsTheFirstDifferingIndexAndTheSentenceClaimsNoCause()
     {

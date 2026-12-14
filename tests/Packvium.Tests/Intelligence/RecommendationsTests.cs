@@ -153,6 +153,26 @@ public sealed class RecommendationsTests
         Assert.Equal("approved recommendation rec-1", registry.Version("no-hazmat-air", 1).Reason);
     }
 
+    /// <summary>A registry append cannot be taken back, so the time is checked before anything publishes.</summary>
+    [Fact]
+    public void ANegativeApprovalTimePublishesNothing()
+    {
+        var calls = 0;
+        AssertRefusedAsNegative(() => Recommendations.Approve(Recommendation(), -1, () => ++calls));
+        var catalogs = new CatalogRegistry("cartons");
+        AssertRefusedAsNegative(() => Recommendations.ApproveCatalog(Recommendation(), catalogs, EmptySnapshot(),
+            approvedAt: -1, effectiveAt: 2_000));
+        var policies = new PolicyRegistry();
+        AssertRefusedAsNegative(() => Recommendations.ApprovePolicy(Recommendation(), policies, ruleId: "no-hazmat-air",
+            scope: "hazmat", action: "reject", predicates: [], priority: 10, approvedAt: -1, effectiveAt: 2_000));
+        Assert.Equal(0, calls);
+        Assert.Empty(catalogs.Versions);
+        Assert.Throws<PolicyRuleNotFoundException>(() => policies.Versions("no-hazmat-air"));
+    }
+
+    private static void AssertRefusedAsNegative(Action approval) =>
+        Assert.Equal("approved_at cannot be negative", Assert.Throws<ArgumentException>(approval).Message);
+
     /// <summary>Structural, not a convention: the proposal path has no registry parameter, so it cannot reach a mutation even by mistake.</summary>
     [Fact]
     public void AProposalIsHandedNoRegistryOfItsOwn()

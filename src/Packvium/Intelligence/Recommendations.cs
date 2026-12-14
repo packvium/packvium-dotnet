@@ -227,13 +227,17 @@ public static class Recommendations
     /// The only path from a recommendation to a registry change: calls <paramref name="publish"/>
     /// exactly once and records the version it returns.
     /// </summary>
-    public static ApprovalRecord Approve(Recommendation recommendation, long at, Func<int> publish) =>
-        new(recommendation.RecommendationId, at, publish());
+    public static ApprovalRecord Approve(Recommendation recommendation, long at, Func<int> publish)
+    {
+        RequireApprovalTime(at);
+        return new(recommendation.RecommendationId, at, publish());
+    }
 
     /// <summary>Publishes an approved catalog proposal as a new version of the append-only registry.</summary>
     public static ApprovalRecord ApproveCatalog(Recommendation recommendation, CatalogRegistry registry,
         CatalogSnapshot snapshot, long approvedAt, long effectiveAt)
     {
+        RequireApprovalTime(approvedAt);
         var version = registry.Publish(snapshot, effectiveAt, approvedAt,
             $"approved recommendation {recommendation.RecommendationId}");
         return new ApprovalRecord(recommendation.RecommendationId, approvedAt, version.Number);
@@ -244,9 +248,19 @@ public static class Recommendations
         string scope, string action, IEnumerable<PolicyPredicate> predicates, long priority, long approvedAt,
         long effectiveAt)
     {
+        RequireApprovalTime(approvedAt);
         var rule = registry.Publish(ruleId, scope, action, [.. predicates], priority, effectiveAt,
             $"approved recommendation {recommendation.RecommendationId}");
         return new ApprovalRecord(recommendation.RecommendationId, approvedAt, rule.Version);
+    }
+
+    /// <summary>A registry append cannot be taken back, so a time the record would refuse is refused first.</summary>
+    private static void RequireApprovalTime(long approvedAt)
+    {
+        if (approvedAt < 0)
+        {
+            throw new ArgumentException("approved_at cannot be negative");
+        }
     }
 
     /// <summary>Left-to-right sum over the count, as <c>sum(values) / len(values)</c> adds them.</summary>

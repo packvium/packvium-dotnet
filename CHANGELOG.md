@@ -4,6 +4,44 @@ What changed in `Packvium` on NuGet, release by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0]
+
+Matches Packvium 1.13.0, and from this release on ships with the other languages at the same
+version: all 493 packing requests with a recorded answer and all 20 requests that must be
+refused in the 1.13.0 conformance corpus, byte for byte in canonical form, all 88 commerce
+cases, the execution plan of every one of those results, all 518 operational-artifact cases,
+all 420 malformed-request cases, all 153 plan-revision cases, and the pinned
+unsupported-placement and unpacked-reason scenes. No schema change; callers must check the two
+behaviour changes under *Changed*.
+
+### Added
+
+- **Two new examples,** `Policy` and `StackingGroups`. `Constraints` adds `ground_contact_rule`
+  and `max_stack_density`, `Objectives` adds `maximum_volume`, and `Shapes` adds a pouch
+  standing on its bottom gusset.
+
+### Changed
+
+- **`Recommendations.Approve`, `ApproveCatalog` and `ApprovePolicy` refuse a negative time
+  before they publish.** They used to append to the registry, or call the publisher, and then
+  throw `approved_at cannot be negative`.
+- **Commerce refuses fractional numbers.** A number with a fractional part in a policy
+  predicate `value` or anywhere in `request.context`, lists and nested objects included, is
+  refused with `expected an exact integer` at its path, such as `request.context['max_c']`. The
+  keys of an object are checked in code-point order, so the first refusal is the same in every
+  engine. A whole number written as a float reads as that integer everywhere in a commerce
+  document or request: `2.0` in a predicate now equals `2` in the context, where 1.12.0 never
+  matched them.
+- **An execution plan refuses a value that is not an exact integer.** A coordinate in ticks or a
+  score entry (the winner's or an alternative's) that is a fraction, a string, a boolean or null
+  is refused with `<what> must be an exact integer, got <value>`. 1.12.0 truncated a fractional
+  tick and checked a score entry only where two scores first differed. Only a malformed result
+  reaches this path.
+- **Building an execution plan from a malformed result names what is wrong:** a missing `position`, axis, `ticks`, `item_type` or `orientation` by its path (such
+  as `'position.y'`), and a `score` that is not a list as `score must be a list of exact
+  integers`. The port used to read `0`, `""`, `false` and `{}` as an
+  empty score.
+
 ## [1.12.0]
 
 Matches Packvium 1.12.0: all 489 packing requests with a recorded answer and all 21 requests
