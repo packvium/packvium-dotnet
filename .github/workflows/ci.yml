@@ -31,6 +31,8 @@ jobs:
             10.0.x
       - run: dotnet restore Packvium.slnx
       - run: dotnet build Packvium.slnx -c Release --no-restore
+      # The conformance-corpus tests skip here, since the corpus is not in this repository;
+      # before each release it is replayed where it lives, on a pinned .NET 8 runtime.
       - run: dotnet test --solution Packvium.slnx -c Release --no-build -f net8.0
       - run: dotnet test --solution Packvium.slnx -c Release --no-build -f net10.0
       - name: CLI smoke test

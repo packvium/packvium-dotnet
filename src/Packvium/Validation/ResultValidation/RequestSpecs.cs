@@ -84,7 +84,7 @@ internal static class RequestSpecs
     private static ImmutableArray<JsonValue> AllowedRotations(JsonValue raw, bool keepUpright)
     {
         var listed = Json.Get(raw, "allowed_rotations");
-        var rotations = listed is JsonNull ? BoxRotations : Json.Items(listed, "allowed_rotations");
+        var rotations = listed is JsonNull ? BoxRotations : Json.List(listed, "allowed_rotations");
         if (!Json.PyEquals(Json.Get(raw, "shape_type"), ConvexHull))
         {
             rotations = [.. rotations.Where(code => BoxRotations.Any(box => Json.PyEquals(box, code)))];
@@ -114,20 +114,20 @@ internal static class RequestSpecs
             var spec = new ItemSpec
             {
                 AllowedRotations = rotations,
-                Id = Json.At(raw, "id"),
+                Id = Json.RequireString(Json.At(raw, "id"), "an item id"),
                 Dimensions = TickUnits.Dimensions(Json.At(raw, "dimensions"), unit),
-                Weight = TickUnits.ToTicks(Json.Get(raw, "weight", new JsonInteger(0)), "g", TickUnits.Weight),
-                Quantity = Json.Get(raw, "quantity", new JsonInteger(1)),
+                Weight = TickUnits.ToTicks(Json.Field(raw, "weight", new JsonInteger(0)), "g", TickUnits.Weight),
+                Quantity = Json.Field(raw, "quantity", new JsonInteger(1)),
                 Stackable = stackable,
                 MustBeOnFloor = mustBeOnFloor,
                 MaxTopLoad = Measured(raw, "max_top_load", "g", TickUnits.Weight),
-                MinimumSupportRatio = TickUnits.RatioOf(Json.Get(raw, "minimum_support_ratio", new JsonInteger(0))),
-                Tags = TagSet.Of(Json.Get(raw, "tags", Json.EmptyList), "tags"),
-                EligibleContainerTags = TagSet.Of(Json.Get(raw, "eligible_container_tags", Json.EmptyList), "eligible_container_tags"),
+                MinimumSupportRatio = TickUnits.RatioOf(Json.Field(raw, "minimum_support_ratio", new JsonInteger(0))),
+                Tags = TagSet.Of(Json.Field(raw, "tags", Json.EmptyList), "tags"),
+                EligibleContainerTags = TagSet.Of(Json.Field(raw, "eligible_container_tags", Json.EmptyList), "eligible_container_tags"),
                 MaxStackedItems = Json.Get(raw, "max_stacked_items"),
                 GroundContactRule = Json.Get(raw, "ground_contact_rule"),
                 NestingHeight = Measured(raw, "nesting_height", unit, TickUnits.Length),
-                IncompatibleTags = TagSet.Of(Json.Get(raw, "incompatible_tags", Json.EmptyList), "incompatible_tags"),
+                IncompatibleTags = TagSet.Of(Json.Field(raw, "incompatible_tags", Json.EmptyList), "incompatible_tags"),
                 StopIndex = Json.Get(raw, "stop_index"),
                 Value = Json.Get(raw, "value"),
                 ShapeType = Json.Get(raw, "shape_type", new JsonString("rigid_cuboid")),
@@ -172,16 +172,16 @@ internal static class RequestSpecs
                 Inner = inner,
                 AccessDirections = AccessDirections(raw),
                 Outer = outer is JsonNull ? null : TickUnits.Dimensions(outer, unit),
-                CostMinor = Json.Get(raw, "cost_minor", new JsonInteger(0)),
+                CostMinor = Json.Field(raw, "cost_minor", new JsonInteger(0)),
                 MaxPayload = Measured(raw, "max_payload", "g", TickUnits.Weight),
                 MaxItems = Json.Get(raw, "max_items"),
                 Quantity = Json.Get(raw, "quantity"),
-                Tags = TagSet.Of(Json.Get(raw, "tags", Json.EmptyList), "tags"),
+                Tags = TagSet.Of(Json.Field(raw, "tags", Json.EmptyList), "tags"),
                 TagLimits = TagLimits(raw),
-                VoidFillReserveRatio = TickUnits.RatioOf(Json.Get(raw, "void_fill_reserve_ratio", new JsonInteger(0))),
-                TareWeight = TickUnits.ToTicks(Json.Get(raw, "tare_weight", new JsonInteger(0)), "g", TickUnits.Weight),
+                VoidFillReserveRatio = TickUnits.RatioOf(Json.Field(raw, "void_fill_reserve_ratio", new JsonInteger(0))),
+                TareWeight = TickUnits.ToTicks(Json.Field(raw, "tare_weight", new JsonInteger(0)), "g", TickUnits.Weight),
                 MaxStackDensity = Measured(raw, "max_stack_density", "g", TickUnits.Weight),
-                RateTable = Json.Get(raw, "rate_table"),
+                RateTable = RateTable(Json.Get(raw, "rate_table")),
                 FlatBag = flatBag,
                 SideGusset = Gusset(boundary, "side_gusset_depth", unit),
                 BottomGusset = Gusset(boundary, "bottom_gusset_depth", unit),
@@ -232,10 +232,21 @@ internal static class RequestSpecs
             TickUnits.ToTicks(Json.At(vertex, "z"), unit, TickUnits.Length)))];
     }
 
+    /// <summary>A rate table with its two lists held to the list shape the engines admit (F-13).</summary>
+    private static JsonValue RateTable(JsonValue table)
+    {
+        if (table is JsonObject)
+        {
+            Json.List(Json.Get(table, "weight_brackets_g"), "rate_table.weight_brackets_g");
+            Json.List(Json.Get(table, "prices_minor"), "rate_table.prices_minor");
+        }
+        return table;
+    }
+
     /// <summary>The declared exit directions, kept in <see cref="ExitDirections"/> order.</summary>
     private static ImmutableArray<string> AccessDirections(JsonValue raw)
     {
-        var declared = Json.Items(Json.Get(raw, "access_directions", Json.EmptyList), "access_directions");
+        var declared = Json.List(Json.Field(raw, "access_directions", Json.EmptyList), "access_directions");
         foreach (var direction in declared)
         {
             Json.HashKey(direction);
@@ -246,9 +257,9 @@ internal static class RequestSpecs
     private static ImmutableArray<Cuboid> Obstacles(JsonValue raw, string unit)
     {
         var boxes = ImmutableArray.CreateBuilder<Cuboid>();
-        foreach (var obstacle in Json.Items(Json.Get(raw, "obstacles", Json.EmptyList), "obstacles"))
+        foreach (var obstacle in Json.Items(Json.Field(raw, "obstacles", Json.EmptyList), "obstacles"))
         {
-            var additional = Json.Items(Json.Get(obstacle, "additional_boxes", Json.EmptyList), "additional_boxes");
+            var additional = Json.Items(Json.Field(obstacle, "additional_boxes", Json.EmptyList), "additional_boxes");
             foreach (var component in additional.Insert(0, obstacle))
             {
                 var origin = Json.Get(component, "origin", Json.EmptyObject);
@@ -266,7 +277,7 @@ internal static class RequestSpecs
     /// <summary><c>{str(tag): int(limit)}</c>, sorted by tag as the reference iterates it.</summary>
     private static ImmutableArray<KeyValuePair<string, BigInteger>> TagLimits(JsonValue raw)
     {
-        if (Json.Get(raw, "tag_limits", Json.EmptyObject) is not JsonObject declared)
+        if (Json.Field(raw, "tag_limits", Json.EmptyObject) is not JsonObject declared)
         {
             throw MalformedResultException.ShapeBreak("tag_limits must be an object");
         }

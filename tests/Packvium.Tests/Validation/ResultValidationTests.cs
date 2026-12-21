@@ -102,6 +102,65 @@ public sealed class ResultValidationTests
         Assert.Equal(MalformedResultException.Shape, Assert.Throws<MalformedResultException>(() => ResultValidation.Validate(Request, broken)).Kind);
     }
 
+    /// <summary>F-12: an item id or a tag entry that is not a string is refused, as every engine refuses the request.</summary>
+    [Theory]
+    [InlineData("""{"id": null}""", "{}", "an item id must be a string, got null")]
+    [InlineData("""{"id": 5}""", "{}", "an item id must be a string, got an integer")]
+    [InlineData("""{"tags": [null]}""", "{}", "tags must be a string, got null")]
+    [InlineData("""{"tags": "ab"}""", "{}", "tags must be a list, got a string")]
+    [InlineData("""{"eligible_container_tags": [5]}""", "{}", "eligible_container_tags must be a string, got an integer")]
+    [InlineData("""{"incompatible_tags": ["a", null]}""", "{}", "incompatible_tags must be a string, got null")]
+    [InlineData("""{"accepts_stacking_groups": [1]}""", "{}", "accepts_stacking_groups must be a string, got an integer")]
+    [InlineData("{}", """{"tags": [null]}""", "tags must be a string, got null")]
+    public void AnItemIdOrTagThatIsNotAStringIsAShapeRefusal(string item, string container, string message)
+    {
+        var result = JsonApi.PackFromJson(Request);
+        var request = Parse($$"""
+            {"items": [{{Merged("""{"id": "cube", "quantity": 2, "dimensions": {"length": "10", "width": "10", "height": "10"}}""", item)}}],
+             "containers": [{{Merged("""{"id": "box", "inner_dimensions": {"length": "20", "width": "10", "height": "10"}}""", container)}}]}
+            """);
+        var refusal = Assert.Throws<MalformedResultException>(() => ResultValidation.Validate(request, result));
+        Assert.Equal(MalformedResultException.Shape, refusal.Kind);
+        Assert.Equal(message, refusal.Message);
+    }
+
+    /// <summary>F-13: a list field written as an object keyed by index is refused, as every engine refuses the request.</summary>
+    [Theory]
+    [InlineData("""{"allowed_rotations": {"0": "LWH"}}""", "{}", "allowed_rotations must be a list, got an object")]
+    [InlineData("{}", """{"access_directions": {"0": "+x"}}""", "access_directions must be a list, got an object")]
+    [InlineData("{}", """{"rate_table": {"weight_brackets_g": {"0": 1000}, "prices_minor": [500]}}""",
+        "rate_table.weight_brackets_g must be a list, got an object")]
+    [InlineData("{}", """{"rate_table": {"weight_brackets_g": [1000], "prices_minor": {"0": 500}}}""",
+        "rate_table.prices_minor must be a list, got an object")]
+    public void AListFieldWrittenAsAnObjectIsAShapeRefusal(string item, string container, string message)
+    {
+        var result = JsonApi.PackFromJson(Request);
+        var request = Parse($$"""
+            {"items": [{{Merged("""{"id": "cube", "quantity": 2, "dimensions": {"length": "10", "width": "10", "height": "10"}}""", item)}}],
+             "containers": [{{Merged("""{"id": "box", "inner_dimensions": {"length": "20", "width": "10", "height": "10"}}""", container)}}]}
+            """);
+        var refusal = Assert.Throws<MalformedResultException>(() => ResultValidation.Validate(request, result));
+        Assert.Equal(MalformedResultException.Shape, refusal.Kind);
+        Assert.Equal(message, refusal.Message);
+    }
+
+    /// <summary>F-13: <c>configuration.solvers</c> written as an object is refused before anything is judged.</summary>
+    [Fact]
+    public void SolversWrittenAsAnObjectIsAShapeRefusal()
+    {
+        var result = JsonApi.PackFromJson(Request);
+        var request = Parse("""
+            {"items": [{"id": "cube", "quantity": 2, "dimensions": {"length": "10", "width": "10", "height": "10"}}],
+             "containers": [{"id": "box", "inner_dimensions": {"length": "20", "width": "10", "height": "10"}}],
+             "configuration": {"solvers": {"0": "grid"}}}
+            """);
+        var refusal = Assert.Throws<MalformedResultException>(() => ResultValidation.Validate(request, result));
+        Assert.Equal(("shape", "configuration.solvers must be a list, got an object"), (refusal.Kind, refusal.Message));
+    }
+
+    private static string Merged(string record, string fields) =>
+        fields == "{}" ? record : record[..^1] + ", " + fields[1..];
+
     /// <summary>A tick past 64 bits is judged exactly, as the reference judges it, rather than refused.</summary>
     [Fact]
     public void IntegersPastSixtyFourBitsAreJudgedExactly()

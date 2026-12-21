@@ -23,7 +23,7 @@ public sealed class FloatRenderingTests
     [InlineData("1208925819614629174706177", "12157665459056928801", 99437.33224819344)]
     [InlineData("1000000000000000000000000000000", "7", 1.4285714285714285e+29)]
     public void DividesIntegersToTheNearestDouble(string numerator, string denominator, double expected) =>
-        Assert.Equal(expected, DecimalRendering.TrueDivide(BigInteger.Parse(numerator), BigInteger.Parse(denominator)));
+        Assert.Equal(expected, DecimalRendering.TrueDivide(BigInteger.Parse(numerator, System.Globalization.CultureInfo.InvariantCulture), BigInteger.Parse(denominator, System.Globalization.CultureInfo.InvariantCulture)));
 
     [Theory]
     [InlineData(0.1, "0.1")]

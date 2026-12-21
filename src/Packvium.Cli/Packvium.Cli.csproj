@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>Packvium.Cli</RootNamespace>
-    <Version>1.13.0</Version>
+    <Version>1.14.0</Version>
     <!-- Not packed: it drives the conformance harness and is built from source. -->
     <IsPackable>false</IsPackable>
   </PropertyGroup>

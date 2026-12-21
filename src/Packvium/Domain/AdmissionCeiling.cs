@@ -29,6 +29,12 @@ internal static class AdmissionCeiling
     /// <summary>2^53 - 1, the most money any one figure of a packing score may reach.</summary>
     private const long MaxMoneyMinor = (1L << 53) - 1;
 
+    /// <summary>
+    /// Every engine solves one instance per unit and lists each unpacked one, so the request's units
+    /// in all are capped where every engine can still answer (owner decision, 2026-12-16).
+    /// </summary>
+    public const long MaxItemUnits = 1_000_000;
+
     private static readonly string MaxMoneyText = MaxMoneyMinor.ToString(CultureInfo.InvariantCulture);
 
     private static readonly string[] Sides = ["length", "width", "height"];
@@ -87,6 +93,25 @@ internal static class AdmissionCeiling
     }
 
     /// <summary>
+    /// The items' quantities in all against <see cref="MaxItemUnits"/>, checked before any solver
+    /// makes one instance per unit. Stops at the first quantity that passes it, so the running total
+    /// never leaves a <c>long</c>. O(items).
+    /// </summary>
+    public static void TotalItemUnits(IEnumerable<long> quantities)
+    {
+        long total = 0;
+        foreach (var quantity in quantities)
+        {
+            total += quantity;
+            if (total > MaxItemUnits)
+            {
+                throw new InvalidRequestException("above_maximum", "/items",
+                    $"must hold at most {MaxItemUnits.ToString(CultureInfo.InvariantCulture)} units in all");
+            }
+        }
+    }
+
+    /// <summary>
     /// The most money the containers the items can open could sum to in a packing score, against
     /// 2^53 - 1 minor units: container cost first, then the landed charge. Each container type is
     /// <c>(quantity or none, dearest cost, dearest landed charge)</c>. An opened container holds at
@@ -124,5 +149,67 @@ internal static class AdmissionCeiling
             throw new InvalidRequestException("above_maximum", "/containers",
                 $"{verb} at most {MaxMoneyText} minor units in all across the containers the items can open");
         }
+    }
+
+    /// <summary>
+    /// One container type as the billed weight ceiling reads it, in ticks: how many may open (none
+    /// stated is no cap), its inner box, its declared outer box, its pallet overhang limit and its tare.
+    /// </summary>
+    public readonly record struct BilledContainer(
+        BigInteger? Quantity, Triple Inner, Triple? Outer, long OverhangLength, long OverhangWidth, long Tare);
+
+    /// <summary>Whether an objective bills a container at its dimensional weight: it needs a divisor.</summary>
+    public static bool BillsDimensionalWeight(string? objective, long? divisor) =>
+        divisor is not null && objective is "shipping_cost" or "lowest_landed_cost";
+
+    /// <summary>
+    /// The most weight a billing score can sum, against 2^63 - 1 ticks: every item's weight once, plus
+    /// what the containers the items can open could bill. An opened container holds at least one item,
+    /// so at most <paramref name="itemCount"/> open, and at most <paramref name="maxContainers"/> when the
+    /// request sets one, and the dearest types fill that count first, up to their quantity. The
+    /// bound reads only the request, so whether a request is refused never depends on which packing an
+    /// engine found. A box's volume times a weight multiplier passes 64 bits, so every figure is an exact
+    /// integer. O(c log c) for c container types, O(1) extra space for the limit.
+    /// </summary>
+    public static void TotalBilledWeight(BigInteger itemCount, BigInteger itemWeight, long divisor,
+        string lengthUnit, string weightUnit, IEnumerable<BilledContainer> containers, long? maxContainers = null)
+    {
+        var lengthTicks = new BigInteger(Units.Length.MultiplierOf(lengthUnit, strip: true));
+        var weightTicks = new BigInteger(Units.Weight.MultiplierOf(weightUnit, strip: true));
+        var scale = BigInteger.Pow(lengthTicks, 3) * divisor;
+        var remaining = maxContainers is { } cap ? BigInteger.Min(itemCount, cap) : itemCount;
+        var total = itemWeight;
+        // A stable sort, dearest first: equally dear types sum alike in any order.
+        var dearestFirst = containers
+            .Select(container => (container.Quantity, Billed: BilledTicks(container, weightTicks, scale)))
+            .OrderByDescending(entry => entry.Billed);
+        foreach (var (quantity, billed) in dearestFirst)
+        {
+            if (remaining.IsZero)
+            {
+                break;
+            }
+            var opened = quantity is { } limit ? BigInteger.Min(limit, remaining) : remaining;
+            total += opened * billed;
+            remaining -= opened;
+        }
+        if (total > MaxWeightTicks)
+        {
+            throw new InvalidRequestException("above_maximum", "/containers",
+                $"must bill at most {MaxWeightText} weight ticks in all across the containers the items can open");
+        }
+    }
+
+    /// <summary>The dimensional weight of the largest box a carrier can measure, rounded down, plus the tare. O(1).</summary>
+    private static BigInteger BilledTicks(BilledContainer container, BigInteger weightTicks, BigInteger scale)
+    {
+        var frame = new Triple(container.Inner.Length + 2 * container.OverhangLength,
+            container.Inner.Width + 2 * container.OverhangWidth, container.Inner.Height);
+        var volume = BigInteger.One;
+        for (var axis = 0; axis < 3; axis++)
+        {
+            volume *= container.Outer is { } outer ? Math.Max(outer[axis], frame[axis]) : frame[axis];
+        }
+        return volume * weightTicks / scale + container.Tare;
     }
 }

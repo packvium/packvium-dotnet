@@ -52,58 +52,6 @@ internal static class Accounting
     }
 
     /// <summary>
-    /// Participating <c>require_container_tag</c> rules, resolved from the request alone: a second
-    /// implementation of the policy resolution, so a bug shared with an engine cannot hide behind
-    /// agreement with it. The latest version of each rule id in force at <c>as_of</c> wins. O(rules).
-    /// </summary>
-    public static ImmutableArray<JsonValue> ContainerTagRules(JsonValue request)
-    {
-        if (Json.Get(request, "policy") is not JsonObject policy)
-        {
-            return [];
-        }
-        var declared = Json.Get(policy, "rules");
-        if (declared is not JsonArray { Items.Length: > 0 } rules || Json.IntInstance(Json.Get(policy, "as_of")) is not { } asOf)
-        {
-            return [];
-        }
-        var shipment = Json.Get(policy, "shipment") is var held && Json.Truthy(held) ? held : Json.EmptyObject;
-        var latest = new Ordered<JsonValue>();
-        foreach (var rule in rules.Items)
-        {
-            if (rule is not JsonObject record || !record.Contains("require_container_tag") || !Applies(record, shipment))
-            {
-                continue;
-            }
-            if (Json.CompareInt(Json.Get(record, "effective_at", new JsonInteger(0)), asOf) > 0)
-            {
-                continue;
-            }
-            var id = Json.Get(record, "id");
-            if (!latest.TryGet(id, out var current) || Json.Compare(Version(record), Version(current)) > 0)
-            {
-                latest.Set(id, record);
-            }
-        }
-        return [.. latest.Values];
-    }
-
-    /// <summary>Every fact the rule's <c>applies_to</c> names equals the shipment's.</summary>
-    private static bool Applies(JsonObject rule, JsonValue shipment)
-    {
-        var appliesTo = Json.Get(rule, "applies_to") is var declared && Json.Truthy(declared) ? declared : Json.EmptyObject;
-        if (appliesTo is not JsonObject facts)
-        {
-            throw MalformedResultException.ShapeBreak("applies_to must be an object");
-        }
-        return facts.Members.All(fact => Json.PyEquals(Json.Get(shipment, fact.Key), fact.Value));
-    }
-
-    /// <summary><c>(effective_at, version)</c>, the order a newer rule version wins by.</summary>
-    private static JsonArray Version(JsonValue rule) =>
-        new([Json.Get(rule, "effective_at", new JsonInteger(0)), Json.Get(rule, "version", new JsonInteger(0))]);
-
-    /// <summary>
     /// No item id twice, every unpacked item with a proven reason, and every item type accounted for
     /// exactly its requested quantity. O(placements + unpacked · containers · 6).
     /// </summary>

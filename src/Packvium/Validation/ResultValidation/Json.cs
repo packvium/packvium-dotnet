@@ -31,6 +31,13 @@ internal static class Json
         return record.Get(key) ?? fallback ?? JsonNull.Instance;
     }
 
+    /// <summary>An optional request field as every engine reads it: absent or null is its default (F-9).</summary>
+    public static JsonValue Field(JsonValue value, string key, JsonValue fallback)
+    {
+        var found = Get(value, key);
+        return found is JsonNull ? fallback : found;
+    }
+
     /// <summary>Python's <c>value[key]</c> with a string key.</summary>
     public static JsonValue At(JsonValue value, string key) =>
         value is JsonObject record && record.Get(key) is { } found
@@ -78,6 +85,14 @@ internal static class Json
         _ => throw MalformedResultException.ShapeBreak($"{what} must be a list, got {Kind(value)}"),
     };
 
+    /// <summary>
+    /// A field the request schema types as a list, as every engine admits it: anything else, an
+    /// object keyed "0" to "n-1" included, is <c>shape</c> (F-13).
+    /// </summary>
+    public static ImmutableArray<JsonValue> List(JsonValue value, string what) => value is JsonArray list
+        ? list.Items
+        : throw MalformedResultException.ShapeBreak($"{what} must be a list, got {Kind(value)}");
+
     /// <summary>Python's <c>len(value)</c>.</summary>
     public static int Length(JsonValue value, string what) => value switch
     {
@@ -89,6 +104,13 @@ internal static class Json
 
     public static string Text(JsonValue value, string what) =>
         value is JsonString text ? text.Value : throw MalformedResultException.ShapeBreak($"{what} must be a string, got {Kind(value)}");
+
+    /// <summary><paramref name="value"/> when it is a string, which every engine requires of it (F-12).</summary>
+    public static JsonValue RequireString(JsonValue value, string what)
+    {
+        Text(value, what);
+        return value;
+    }
 
     /// <summary>
     /// An integer the reference does arithmetic on. A boolean is Python's <c>int</c>; a float would

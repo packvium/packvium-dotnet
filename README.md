@@ -9,8 +9,8 @@ return identical results at the same version; Rust and JavaScript return a valid
 above the objective floor. Every release is checked against the reference engine, the Python
 package `packvium`, byte for byte.
 
-> **Version 1.13.0.** This release corresponds to Packvium 1.13.0 in the other languages, and
-> it was checked against the 1.13.0 conformance corpus: every packing request, every commerce
+> **Version 1.14.0.** This release corresponds to Packvium 1.14.0 in the other languages, and
+> it was checked against the 1.14.0 conformance corpus: every packing request, every commerce
 > case, every execution plan, every operator-lock scenario, every operational-artifact case,
 > every malformed-request case, every plan-revision case, every case that pins the
 > unsupported-placements warning or an unpacked reason, every objective-bound case, and every
@@ -19,7 +19,7 @@ package `packvium`, byte for byte.
 > still change what an answer reports: 1.13.0 refuses a fractional number in a commerce policy
 > value or request context, and an execution plan whose ticks or scores are not exact integers,
 > so read the [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md) before you upgrade.
-> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/GUARANTEES.md)
+> Read [Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.14.0/docs/GUARANTEES.md)
 > before relying on a result.
 
 ## Contents
@@ -55,7 +55,7 @@ package `packvium`, byte for byte.
 ## Install
 
 ```bash
-dotnet add package Packvium --version 1.13.0
+dotnet add package Packvium --version 1.14.0
 ```
 
 The package targets **.NET 8** (`net8.0`) and **.NET 10** (`net10.0`), and has no runtime
@@ -392,7 +392,7 @@ cannot honour exactly as written. A constructor's own refusal is an `ObjectRefus
 The commerce API throws `CommerceInputException` (`Packvium.Commerce`) for a tariff document or
 quote request that is not well formed; see [Commerce](#commerce). Unlike the request errors it
 derives from `Exception`, not `ArgumentException`.
-[docs/ERRORS.md](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/ERRORS.md)
+[docs/ERRORS.md](https://github.com/packvium/packvium-python/blob/v1.14.0/docs/ERRORS.md)
 lists every reason, the order and how to handle each case.
 
 A request that is valid but does not fit completely is not an error: the result lists what
@@ -885,7 +885,7 @@ set `multi_start_orders`, `alternatives` and `time_limit_ms` to match.
 An `effort_budget` (`new PackingConfig(effortBudget: new EffortBudget(MaxSearchNodes: 20_000))`
 in C#) makes any profile reproducible; see [Determinism](#determinism). The cross-engine detail
 is in
-[docs/GUIDE.md](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/GUIDE.md#choosing-a-solver-profile).
+[docs/GUIDE.md](https://github.com/packvium/packvium-python/blob/v1.14.0/docs/GUIDE.md#choosing-a-solver-profile).
 
 ## Commerce
 
@@ -1245,7 +1245,7 @@ foreach (var unpacked in leftOver.Unpacked)
 ## Guarantees
 
 The guarantees are the same as in every Packvium engine, and
-[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/GUARANTEES.md)
+[Packvium's guarantees](https://github.com/packvium/packvium-python/blob/v1.14.0/docs/GUARANTEES.md)
 states them. Every release of this package is checked against the shared Packvium conformance
 corpus for that version, which lives outside this repository:
 
@@ -1290,7 +1290,7 @@ conformance corpus reaches:
 ## Versioning
 
 The package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and each
-version matches the Packvium release of the same number: 1.13.0 here passes the 1.13.0
+version matches the Packvium release of the same number: 1.14.0 here passes the 1.14.0
 conformance corpus. The request and result formats, status codes and the objective vector are
 frozen for all of 1.x. What changed in each release is in the
 [changelog](https://github.com/packvium/packvium-dotnet/blob/main/CHANGELOG.md).

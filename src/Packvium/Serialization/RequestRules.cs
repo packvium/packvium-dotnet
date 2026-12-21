@@ -46,11 +46,13 @@ public static class RequestRules
         "solver_profile", "solvers", "time_limit_ms",
     ], StringComparer.Ordinal);
 
-    private static readonly (string Name, int Minimum)[] ConfigurationIntegers =
+    private static readonly (string Name, long Minimum)[] ConfigurationIntegers =
     [
         ("time_limit_ms", 1), ("alternatives", 1), ("max_containers", 1), ("exact_item_limit", 1),
         ("multi_start_orders", 1), ("max_candidates_per_item", 1), ("max_candidate_points", 16),
         ("container_plan_beam_width", 1), ("container_plan_node_limit", 1), ("dimensional_weight_divisor", 1),
+        // D-5: a seed is any exact integer, so its floor is the range's own.
+        ("seed", -CanonicalJsonWriter.MaxExactMagnitude),
     ];
 
     private static readonly string[] EffortLimits =
@@ -70,6 +72,7 @@ public static class RequestRules
     private static readonly string[] Axes = ["x", "y", "z"];
 
     /// <summary>The item fields the request schema types boolean, in schema order.</summary>
+    private static readonly string[] ItemTagLists = ["tags", "incompatible_tags", "eligible_container_tags"];
     private static readonly string[] ItemBooleans = ["keep_upright", "stackable", "must_be_on_floor"];
 
     private enum Kind
@@ -104,6 +107,9 @@ public static class RequestRules
         RequireUniqueIds(containers, "containers");
         TotalWeight(items, containers);
         TotalMoney(items, containers, unit);
+        AdmissionCeiling.TotalItemUnits(items.Items.Select(
+            raw => (long)(JsonValues.WholeNumber(((JsonObject)raw).GetPresent("quantity")) ?? 1)));
+        TotalBilledWeight(request.GetPresent("configuration") as JsonObject, items, containers, unit);
     }
 
     /// <summary>The request's length unit, admitted with the ordinary request's error and field.</summary>
@@ -194,6 +200,10 @@ public static class RequestRules
         Optional(item, "ground_contact_rule", where, (value, field) => OneOf(value, field, GroundContactRuleNames));
         Optional(item, "shape_type", where, (value, field) => OneOf(value, field, ShapeTypeNames));
         Optional(item, "hull_vertices", where, HullVertexCount);
+        foreach (var name in ItemTagLists)
+        {
+            Optional(item, name, where, TagList);
+        }
         foreach (var name in ItemBooleans)
         {
             Optional(item, name, where, Boolean);
@@ -267,6 +277,19 @@ public static class RequestRules
         }
     }
 
+    /// <summary>A list of tags, each a string; an empty tag is a tag like any other. O(length).</summary>
+    private static void TagList(JsonValue raw, string where)
+    {
+        var tags = RequireList(raw, where);
+        for (var index = 0; index < tags.Items.Length; index++)
+        {
+            if (tags.Items[index] is not JsonString)
+            {
+                throw new InvalidRequestException("wrong_type", where + JsonPointer.Of(index), "must be a string");
+            }
+        }
+    }
+
     private static void StackingGroupNames(JsonValue raw, string where)
     {
         var names = RequireList(raw, where);
@@ -292,6 +315,7 @@ public static class RequestRules
         OptionalRatio(container, "void_fill_reserve_ratio", where, 1);
         Optional(container, "access_directions", where, AccessDirections);
         Optional(container, "tag_limits", where, TagLimits);
+        Optional(container, "tags", where, TagList);
         Optional(container, "rate_table", where, (value, field) => RateTable(value, field, currency));
         Optional(container, "obstacles", where, (value, field) => Obstacles(value, field, unit, inner));
         Optional(container, "deformable_boundary", where,
@@ -531,6 +555,55 @@ public static class RequestRules
         AdmissionCeiling.TotalMoneyMinor(itemCount, containers.Items.Select(raw => ContainerMoney((JsonObject)raw, unit)));
     }
 
+    /// <summary>
+    /// The weight a billing objective could sum, read from the raw request once every field has passed
+    /// its own rule. A null objective is <c>default</c>, and null units are inches and pounds. O(items + c log c).
+    /// </summary>
+    private static void TotalBilledWeight(JsonObject? configuration, JsonArray items, JsonArray containers, string unit)
+    {
+        if (configuration is null)
+        {
+            return;
+        }
+        var divisor = JsonValues.WholeNumber(configuration.GetPresent("dimensional_weight_divisor"));
+        var objective = (configuration.GetPresent("objective") as JsonString)?.Value;
+        if (!AdmissionCeiling.BillsDimensionalWeight(objective, divisor))
+        {
+            return;
+        }
+        static string UnitOf(JsonObject configuration, string name, string fallback) =>
+            (configuration.GetPresent(name) as JsonString)?.Value ?? fallback;
+        var itemCount = BigInteger.Zero;
+        var itemWeight = BigInteger.Zero;
+        foreach (var raw in items.Items)
+        {
+            var item = (JsonObject)raw;
+            BigInteger quantity = JsonValues.WholeNumber(item.GetPresent("quantity")) ?? 1;
+            itemCount += quantity;
+            itemWeight += quantity * (item.GetPresent("weight") is { } weight ? Measures.Weight(weight).Ticks : 0);
+        }
+        AdmissionCeiling.TotalBilledWeight(itemCount, itemWeight, divisor!.Value,
+            UnitOf(configuration, "dimensional_weight_length_unit", "in"),
+            UnitOf(configuration, "dimensional_weight_weight_unit", "lb"),
+            containers.Items.Select(raw => BilledContainer((JsonObject)raw, unit)),
+            JsonValues.WholeNumber(configuration.GetPresent("max_containers")));
+    }
+
+    private static AdmissionCeiling.BilledContainer BilledContainer(JsonObject container, string unit)
+    {
+        var overhangLength = 0L;
+        var overhangWidth = 0L;
+        if (container.GetPresent("pallet_overhang_limit") is JsonObject limit)
+        {
+            overhangLength = Measures.Length(limit.Require("length"), unit).Ticks;
+            overhangWidth = Measures.Length(limit.Require("width"), unit).Ticks;
+        }
+        Triple? outer = container.GetPresent("outer_dimensions") is { } declared ? Ticks(declared, unit) : null;
+        return new AdmissionCeiling.BilledContainer(JsonValues.WholeNumber(container.GetPresent("quantity")),
+            Ticks(container.Require("inner_dimensions"), unit), outer, overhangLength, overhangWidth,
+            container.GetPresent("tare_weight") is { } tare ? Measures.Weight(tare).Ticks : 0);
+    }
+
     private static (BigInteger? Quantity, BigInteger Cost, BigInteger Landed) ContainerMoney(JsonObject container, string unit)
     {
         var fee = JsonValues.WholeNumber(container.GetPresent("cost_minor")) ?? 0;
@@ -682,7 +755,7 @@ public static class RequestRules
 
     // ------------------------------------------------------------------------- primitives
 
-    private static void Integer(JsonValue value, Field field, int minimum)
+    private static void Integer(JsonValue value, Field field, long minimum)
     {
         if (JsonValues.WholeNumber(value) is not { } number)
         {
@@ -691,12 +764,12 @@ public static class RequestRules
         }
         if (number < minimum)
         {
-            throw new InvalidRequestException("below_minimum", field.ToString(), $"must be at least {minimum}");
+            throw new InvalidRequestException("below_minimum", field.ToString(), $"must be at least {minimum.ToString(CultureInfo.InvariantCulture)}");
         }
     }
 
     /// <summary>A whole number past 2^53 - 1 is out of range, not mistyped: say which way.</summary>
-    private static void RefuseNonInteger(JsonValue value, Field field, int minimum)
+    private static void RefuseNonInteger(JsonValue value, Field field, long minimum)
     {
         BigInteger? whole = value switch
         {
@@ -706,7 +779,7 @@ public static class RequestRules
         };
         if (whole is { } wholeValue && wholeValue < minimum)
         {
-            throw new InvalidRequestException("below_minimum", field.ToString(), $"must be at least {minimum}");
+            throw new InvalidRequestException("below_minimum", field.ToString(), $"must be at least {minimum.ToString(CultureInfo.InvariantCulture)}");
         }
         if (whole is not null)
         {
@@ -850,7 +923,7 @@ public static class RequestRules
         public override string ToString() => Name is null ? Where : Where + JsonPointer.Of(Name);
     }
 
-    private static void OptionalInteger(JsonObject container, string name, string where, int minimum)
+    private static void OptionalInteger(JsonObject container, string name, string where, long minimum)
     {
         if (container.GetPresent(name) is { } value)
         {
@@ -942,6 +1015,21 @@ public static class JsonValues
             => (long)number.Value,
         _ => null,
     };
+
+    /// <summary>
+    /// Whether a number is integral and past plus or minus 2^53 - 1, judged by value as
+    /// <see cref="WholeNumber"/> judges it (D-6). An infinity or NaN is not integral.
+    /// </summary>
+    public static bool BeyondExactRange(JsonValue? value) => value switch
+    {
+        JsonInteger integer => BigInteger.Abs(integer.Value) > MaxExact,
+        JsonFloat number => BeyondExactRange(number.Value),
+        _ => false,
+    };
+
+    /// <summary><see cref="BeyondExactRange(JsonValue?)"/> for a double.</summary>
+    public static bool BeyondExactRange(double value) =>
+        double.IsInteger(value) && Math.Abs(value) > CanonicalJsonWriter.MaxExactMagnitude;
 
     /// <summary>How a refusal quotes a value: its canonical JSON, the one spelling every engine shares.</summary>
     public static string Spelling(JsonValue value)

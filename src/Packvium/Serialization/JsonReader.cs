@@ -12,6 +12,16 @@ namespace Packvium.Serialization;
 /// <summary>Parses JSON text into <see cref="JsonValue"/> with Python's number and duplicate-key rules.</summary>
 public static class JsonReader
 {
+    /// <summary>
+    /// The longest integer literal read exactly: Python's own limit for <c>int()</c>, shared by the
+    /// Java and Go readers. A longer one is read as plus or minus 10^4300 rather than converted,
+    /// whose cost grows faster than the literal. Every request rule judges an integer by
+    /// value and both are past every bound, so the answer is the literal's own at any length.
+    /// </summary>
+    public const int LongestExactInteger = 4300;
+
+    private static readonly BigInteger PastLongest = BigInteger.Pow(10, LongestExactInteger);
+
     private static readonly JsonReaderOptions Options = new() { MaxDepth = 512 };
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -127,6 +137,11 @@ public static class JsonReader
         var raw = Encoding.ASCII.GetString(reader.HasValueSequence ? reader.ValueSequence.ToArray() : reader.ValueSpan);
         if (raw.AsSpan().IndexOfAny(".eE") < 0)
         {
+            var negative = raw[0] == '-';
+            if (raw.Length - (negative ? 1 : 0) > LongestExactInteger)
+            {
+                return new JsonInteger(negative ? -PastLongest : PastLongest);
+            }
             return new JsonInteger(BigInteger.Parse(raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture));
         }
         return new JsonFloat(double.Parse(raw, NumberStyles.Float, CultureInfo.InvariantCulture));

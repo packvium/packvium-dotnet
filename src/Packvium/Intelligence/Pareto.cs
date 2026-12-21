@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using Packvium.Serialization;
 using Packvium.Units;
 
 namespace Packvium.Intelligence;
@@ -189,7 +190,7 @@ public static class Pareto
     }
 
     /// <summary>
-    /// Refuses a NaN metric, naming the candidate that carried it. Axes are checked in code-point
+    /// Refuses a NaN metric, naming the candidate that carried it. Every finite metric is admitted whatever its magnitude and compared as the double it is. Axes are checked in code-point
     /// order of their names, so the axis named is the same however the map was built.
     /// </summary>
     internal static void RefuseNaN(IReadOnlyDictionary<string, double> metrics, string where)

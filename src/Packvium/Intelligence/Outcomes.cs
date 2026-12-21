@@ -136,7 +136,7 @@ public sealed record OutcomeEvent
         EventId = eventId;
         DecisionId = decisionId;
         EventType = eventType;
-        Payload = payload.ToImmutableSortedDictionary(pair => pair.Key, pair => pair.Value, CodePointComparer.Instance);
+        Payload = payload.ToImmutableSortedDictionary(pair => pair.Key, Admitted, CodePointComparer.Instance);
         RecordedAt = recordedAt;
         Supersedes = supersedes;
     }
@@ -152,6 +152,19 @@ public sealed record OutcomeEvent
 
     /// <summary>The structured facts, keyed by field name in code-point order.</summary>
     public ImmutableSortedDictionary<string, JsonValue> Payload { get; }
+
+    /// <summary>
+    /// A payload value with an integral number within plus or minus 2^53 - 1 read as the integer it
+    /// is, so <c>5</c> and <c>5.0</c> are one value and <c>-0.0</c> is <c>0</c> (D-6). A
+    /// number past that range is kept as it was given, a <see cref="JsonInteger"/> as an integer and a
+    /// <see cref="JsonFloat"/> as a float, and two numbers are one value when their exact values are
+    /// equal (<see cref="Equals(OutcomeEvent?)"/>): nothing is rounded, clamped or refused for its size
+    /// (the owner's decision of 2026-12-19).
+    /// </summary>
+    private static JsonValue Admitted(KeyValuePair<string, JsonValue> field) =>
+        field.Value is JsonFloat { Value: var number } && JsonValues.BeyondExactRange(number)
+            ? field.Value
+            : JsonValues.WholeNumber(field.Value) is { } whole ? new JsonInteger(whole) : field.Value;
 
     /// <summary>When the fact was recorded; a holdout split is made of these.</summary>
     public long RecordedAt { get; }

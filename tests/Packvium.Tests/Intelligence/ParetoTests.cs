@@ -240,4 +240,39 @@ public sealed class ParetoTests
     [Fact]
     public void NoWinnerAlongsideAFrontierOfTwoIsWellFormed() =>
         Assert.Null(new ProfileReport("fast", ["php", "python"], []).Winner);
+
+    /// <summary>
+    ///, the owner's decision of 2026-12-19: every finite metric is admitted as given. Replaces 's
+    /// <c>AMetricOutsideTheExactRangeIsRefused</c>, which pinned the refusal.
+    /// </summary>
+    [Theory]
+    [InlineData(9007199254740992.0)]
+    [InlineData(-9007199254740992.0)]
+    [InlineData(1e300)]
+    [InlineData(3628738960000000000.0)]
+    public void AMetricOutsideTheExactRangeIsAdmittedAsGiven(double value) =>
+        Assert.Equal(value, new CandidateResult("p", "e", Cost(value)).Metrics["cost"]);
+
+    [Theory]
+    [InlineData(9007199254740991.0, 9007199254740992.0)]
+    [InlineData(9007199254740992.0, 9007199254740994.0)]
+    [InlineData(-9007199254740994.0, -9007199254740992.0)]
+    [InlineData(3628738960000000000.0, 3628738960000000512.0)]
+    [InlineData(9007199254740991.0, 3628738960000000000.0)]
+    [InlineData(1e300, double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity, -1e300)]
+    public void ValuesPastTheRangeAreOrderedByExactValue(double smaller, double larger)
+    {
+        Assert.True(Pareto.Dominates(Cost(smaller), Cost(larger), CheaperIsBetter));
+        Assert.False(Pareto.Dominates(Cost(larger), Cost(smaller), CheaperIsBetter));
+        Assert.False(Pareto.Dominates(Cost(larger), Cost(larger), CheaperIsBetter));
+    }
+
+    [Theory]
+    [InlineData(9007199254740991.0)]
+    [InlineData(-9007199254740991.0)]
+    [InlineData(0.5)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void TheEdgesAndInfinitiesAreAdmitted(double value) => _ = new CandidateResult("p", "e", Cost(value));
 }

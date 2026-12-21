@@ -222,7 +222,7 @@ internal static class Bound
     private static (ImmutableArray<BigInteger>? Bound, string Withheld) Stated(JsonValue request, JsonValue status,
         Ordered<ItemSpec> items, Ordered<ContainerSpec> containers)
     {
-        var objective = Json.Get(Json.Get(request, "configuration", Json.EmptyObject), "objective", new JsonString("default"));
+        var objective = Json.Field(Json.Field(request, "configuration", Json.EmptyObject), "objective", new JsonString("default"));
         Json.HashKey(objective);
         if (objective is not JsonString { Value: var name } || !Orders.TryGetValue(name, out var order))
         {
@@ -248,7 +248,7 @@ internal static class Bound
         BigInteger billed = 0;
         if (order.Any(key => key.Term == Term.Billed))
         {
-            if (BilledTerm(name, Json.Get(request, "configuration", Json.EmptyObject), containers, inputs, vector) is not { } term)
+            if (BilledTerm(name, Json.Field(request, "configuration", Json.EmptyObject), containers, inputs, vector) is not { } term)
             {
                 return (null, "no priceable inventory carries a packing that attains the count bound");
             }
@@ -414,8 +414,8 @@ internal static class Bound
         {
             yield break;
         }
-        var minimum = Json.PyInt(Json.Get(table, "minimum_charge_minor", new JsonInteger(0)), "minimum_charge_minor");
-        var permille = Json.PyInt(Json.Get(table, "fuel_surcharge_permille", new JsonInteger(0)), "fuel_surcharge_permille");
+        var minimum = Json.PyInt(Json.Field(table, "minimum_charge_minor", new JsonInteger(0)), "minimum_charge_minor");
+        var permille = Json.PyInt(Json.Field(table, "fuel_surcharge_permille", new JsonInteger(0)), "fuel_surcharge_permille");
         var brackets = Json.Items(Json.At(table, "weight_brackets_g"), "weight_brackets_g");
         var prices = Json.Items(Json.At(table, "prices_minor"), "prices_minor");
         foreach (var (grams, price) in brackets.Zip(prices))

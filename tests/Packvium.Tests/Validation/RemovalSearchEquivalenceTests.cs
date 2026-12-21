@@ -162,7 +162,7 @@ public sealed class RemovalSearchEquivalenceTests
         {
             var stop = stops[index] is { } value ? value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "null";
             items.Append(index == 0 ? string.Empty : ", ")
-                .Append($"{{\"id\": \"b{index}\", \"dimensions\": {{\"length\": 1, \"width\": 1, \"height\": 1}}, \"stop_index\": {stop}}}");
+                .Append(FormattableString.Invariant($"{{\"id\": \"b{index}\", \"dimensions\": {{\"length\": 1, \"width\": 1, \"height\": 1}}, \"stop_index\": {stop}}}"));
         }
         var specs = RequestSpecs.Items(JsonReader.Parse(items.Append("]}").ToString()), "mm");
         return

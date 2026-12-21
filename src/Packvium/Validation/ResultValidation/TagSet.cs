@@ -5,9 +5,8 @@ using Packvium.Serialization;
 namespace Packvium.Validation.ResultChecks;
 
 /// <summary>
-/// A <c>frozenset</c> of JSON values, as the reference holds a tag list: members are told apart by
-/// <see cref="Json.HashKey"/>, so <c>1</c> and <c>True</c> are one tag, and the first spelling stays.
-/// O(1) membership.
+/// A <c>frozenset</c> of tag strings, as the reference holds a tag list, keyed by
+/// <see cref="Json.HashKey"/>. O(1) membership.
 /// </summary>
 internal sealed class TagSet
 {
@@ -22,13 +21,13 @@ internal sealed class TagSet
 
     public bool IsEmpty => members.Count == 0;
 
-    /// <summary><c>frozenset(value)</c>: what iterating the value yields; an unhashable member is Python's <c>TypeError</c>.</summary>
+    /// <summary>A tag list as every engine admits it, a list of strings (F-2, F-12); anything else is <c>shape</c>.</summary>
     public static TagSet Of(JsonValue value, string what)
     {
         var members = new Dictionary<string, JsonValue>(System.StringComparer.Ordinal);
-        foreach (var member in Json.Items(value, what))
+        foreach (var member in Json.List(value, what))
         {
-            members.TryAdd(Json.HashKey(member), member);
+            members.TryAdd(Json.HashKey(Json.RequireString(member, what)), member);
         }
         return new TagSet(members);
     }

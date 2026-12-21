@@ -25,10 +25,11 @@ internal static class Validator
             }
         }
         var unit = RequestSpecs.LengthUnit(request);
-        var configuration = Json.Get(request, "configuration", Json.EmptyObject);
+        var configuration = Json.Field(request, "configuration", Json.EmptyObject);
+        Json.List(Json.Field(configuration, "solvers", Json.EmptyList), "configuration.solvers");
         var coordinatesRequired = RequestSpecs.Flag(configuration, "require_placement_coordinates", true, "configuration");
-        var clearance = TickUnits.ToTicks(Json.Get(configuration, "clearance", new JsonInteger(0)), unit, TickUnits.Length);
-        var globalSupport = TickUnits.RatioOf(Json.Get(configuration, "minimum_support_ratio", new JsonInteger(0)));
+        var clearance = TickUnits.ToTicks(Json.Field(configuration, "clearance", new JsonInteger(0)), unit, TickUnits.Length);
+        var globalSupport = TickUnits.RatioOf(Json.Field(configuration, "minimum_support_ratio", new JsonInteger(0)));
         var items = RequestSpecs.Items(request, unit);
         var containers = RequestSpecs.Containers(request, unit);
 
@@ -40,11 +41,12 @@ internal static class Validator
         Facts.CheckAlgorithmMetrics(validated, issues);
         Facts.CheckEffortBudget(request, validated, issues);
         Facts.CheckResultFacts(validated, issues);
-        var context = lattice with { ContainerTagRules = Accounting.ContainerTagRules(request) };
+        var policyRules = PolicyRules.Resolve(request);
+        var context = lattice with { ContainerTagRules = PolicyRules.ContainerTagSubset(policyRules) };
         Accounting.CheckAccounting(validated, context, issues);
         CheckInfeasibleProof(validated, issues);
 
-        var fabricated = CheckContainers(validated, result, context, globalSupport, issues);
+        var fabricated = CheckContainers(validated, result, context, globalSupport, policyRules, issues);
         CheckContainerCounts(validated, configuration, containers, issues);
 
         RequestRules.CheckFixedPlacements(request, validated, unit, issues);
@@ -78,7 +80,7 @@ internal static class Validator
     /// those recomputed boxes by container id, for the objective.
     /// </summary>
     private static Ordered<ContainerSpec> CheckContainers(JsonValue validated, JsonValue reported, RequestContext context, Ratio globalSupport,
-        List<ResultIssue> issues)
+        ImmutableArray<JsonValue> policyRules, List<ResultIssue> issues)
     {
         var fabricated = new Ordered<ContainerSpec>();
         var originals = Json.Items(Json.At(reported, "containers"), "result.containers");
@@ -98,6 +100,7 @@ internal static class Validator
                 fabricated.Set(Json.At(packed, "id"), spec);
             }
             ContainerCheck.Check(packed, spec, context, globalSupport, issues);
+            PolicyCheck.Check(packed, spec, context.Items, policyRules, issues);
             Extents.CheckAchievedExtent(packed, spec, context.Clearance, issues);
         }
         return fabricated;

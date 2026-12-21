@@ -46,7 +46,9 @@ The realistic risks are therefore about untrusted **input**:
 - **Long numbers.** A measure in a packing request is read by one grammar of ASCII digits,
   trimmed of ASCII spaces only, and past 64 significant digits its exact value is not computed,
   so a megabyte-long number is refused in time linear in its length instead of costing time
-  quadratic in it.
+  quadratic in it. A bare JSON integer is read exactly up to 4,300 digits and past that as
+  plus or minus 10^4300, which is past every bound, so a megabyte-long one is refused by its
+  sign without being converted.
   `ResultValidation.Validate` reads the request's measures exactly, and a megabyte-long one
   costs it about a minute; bound the size of the documents you hand it.
 - **Malformed input.** Bad units, unparseable numbers and contradictory constraints throw an

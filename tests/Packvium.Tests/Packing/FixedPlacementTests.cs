@@ -57,6 +57,9 @@ public sealed class FixedPlacementTests
         return data;
     }
 
+    private static JsonNode EffortBound() => JsonNode.Parse(
+        """{"time_limit_ms": 60000, "effort_budget": {"max_candidates_evaluated": 100000}}""")!;
+
     private static Json Pack(JsonNode request) =>
         JsonApi.PackFromJson(JsonReader.Parse(request.ToJsonString()));
 
@@ -108,9 +111,11 @@ public sealed class FixedPlacementTests
     [Fact]
     public void ARequestWithoutFixedPlacementsAnswersAsBefore()
     {
-        var absent = Request();
+        // Two searches stopped by the default clock limit may stop at different candidates; an
+        // effort budget stops both at the same one, with a minute of clock as a fuse.
+        var absent = Request(configuration: EffortBound());
         absent.Remove("fixed_placements");
-        var empty = Request(placements: []);
+        var empty = Request(placements: [], configuration: EffortBound());
         Assert.Equal(WithoutDurations(Pack(absent)), WithoutDurations(Pack(empty)));
     }
 
@@ -329,7 +334,6 @@ public sealed class FixedPlacementTests
         { """[{"item_type": "cube", "container_type": "box", "orientation": "LWH", "container_instance": 1.5}]""", "fixed_placements[0].container_instance counts from 1" },
         { """[{"item_type": "cube", "container_type": "box", "orientation": "LWH", "container_instance": 9007199254740992}]""", "fixed_placements[0].container_instance counts from 1" },
         { """[{"item_type": "cube", "container_type": "box", "orientation": "LWH", "position": ["100", "0", "0"]}]""", "fixed_placements[0].position is a point object" },
-        { """[{"item_type": "cube", "container_type": "box", "orientation": "LWH", "position": null}]""", "fixed_placements[0].position is a point object" },
         { """[{"item_type": "cube", "container_type": "box", "orientation": "LWH", "position": {"w": "5"}}]""", "fixed_placements[0].position cannot carry [\"w\"]" },
         { """[{"item_type": "cube", "container_type": "box", "orientation": "LWH", "position": {"y": true}}]""", "fixed_placements[0].position.y is a measure" },
     };
@@ -351,6 +355,22 @@ public sealed class FixedPlacementTests
         var data = Request();
         data["fixed_placements"] = JsonNode.Parse(placements);
         Assert.NotEqual("error", Text(Pack(data), "status"));
+    }
+
+    /// <summary>F-11: null in an optional field is its default (docs/ERRORS.md), here instance 1 and the origin.</summary>
+    [Theory]
+    [InlineData("container_instance")]
+    [InlineData("position")]
+    public void ANullInstanceOrPositionIsTheDefault(string key)
+    {
+        var stated = Fixed();
+        stated.Remove(key);
+        var nulled = Fixed();
+        nulled.Remove(key);
+        nulled[key] = null;
+        var absent = Pack(Request(placements: [stated]));
+        Assert.NotEqual("error", Text(absent, "status"));
+        Assert.Equal(WithoutDurations(absent), WithoutDurations(Pack(Request(placements: [nulled]))));
     }
 
     [Fact]

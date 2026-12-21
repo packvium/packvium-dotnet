@@ -30,6 +30,10 @@ public static class Program
         {
             return RevisionsCommand.Run();
         }
+        if (args is ["intelligence"])
+        {
+            return IntelligenceCommand.Run();
+        }
         if (args is ["validate"])
         {
             return ValidateCommand.Run();

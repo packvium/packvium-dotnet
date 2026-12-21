@@ -152,6 +152,32 @@ public sealed class RequestRulesTests
     public void TheErrorIsStillAnArgumentExceptionForExistingCallers() =>
         Assert.IsAssignableFrom<ArgumentException>(Refusal<InvalidRequestException>(d => Item(d)["quantity"] = 0));
 
+    /// <summary>: a literal past Python's <c>int()</c> limit is not converted, and stays past every bound.</summary>
+    [Fact]
+    public void ALongerIntegerThanPythonHoldsIsReadAsTheFirstNumberPastThatLength()
+    {
+        var exact = "1" + new string('0', JsonReader.LongestExactInteger - 1);
+        var longer = "1" + new string('0', 5000);
+        var values = (JsonArray)JsonReader.Parse($"[{exact},{longer},-{longer}]");
+        var past = System.Numerics.BigInteger.Pow(10, JsonReader.LongestExactInteger);
+        Assert.Equal(System.Numerics.BigInteger.Parse(exact, System.Globalization.CultureInfo.InvariantCulture), ((JsonInteger)values.Items[0]).Value);
+        Assert.Equal(past, ((JsonInteger)values.Items[1]).Value);
+        Assert.Equal(-past, ((JsonInteger)values.Items[2]).Value);
+    }
+
+    [Theory]
+    [InlineData("", "above_maximum")]
+    [InlineData("-", "below_minimum")]
+    public void AMegabyteIntegerIsRefusedByItsSignInLinearTime(string sign, string reason)
+    {
+        var text = Request().ToJsonString().Replace("\"quantity\":2,\"weight\"",
+            "\"quantity\":" + sign + "1" + new string('0', (1 << 20) - 1) + ",\"weight\"", StringComparison.Ordinal);
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var error = Assert.Throws<InvalidRequestException>(() => JsonApi.PackFromJson(JsonReader.Parse(text)));
+        Assert.Equal((reason, "/items/0/quantity"), (error.Reason, error.Field));
+        Assert.True(started.Elapsed.TotalSeconds < 2.0, "1 MB in linear time");
+    }
+
     [Fact]
     public void ARequestThatIsNotAnObjectIsRefusedAsAWhole()
     {
@@ -167,23 +193,18 @@ public sealed class RequestRulesTests
         Assert.Equal(("invalid_request", "invalid_value", string.Empty), (error.Code, error.Reason, error.Field));
     }
 
+    /// <summary>F-2: a tag is a string, refused at its entry rather than by the model as before.</summary>
     [Theory]
-    [InlineData("items", "tags", "[[1]]", "list")]
-    [InlineData("items", "incompatible_tags", "[\"a\", {\"k\": 1}]", "dict")]
-    [InlineData("items", "eligible_container_tags", "[1, []]", "list")]
-    [InlineData("containers", "tags", "[{}]", "dict")]
-    public void AListOrObjectTagIsUnhashableAsInPython(string record, string key, string tags, string type)
+    [InlineData("items", "tags", "[[1]]", "/items/0/tags/0")]
+    [InlineData("items", "tags", "[1]", "/items/0/tags/0")]
+    [InlineData("items", "incompatible_tags", "[\"a\", {\"k\": 1}]", "/items/0/incompatible_tags/1")]
+    [InlineData("items", "eligible_container_tags", "[1, []]", "/items/0/eligible_container_tags/0")]
+    [InlineData("containers", "tags", "[{}]", "/containers/0/tags/0")]
+    public void ATagEntryThatIsNotAStringIsWrongType(string record, string key, string tags, string field)
     {
         var error = Refusal<InvalidRequestException>(d => d[record]![0]![key] = JsonNode.Parse(tags));
-        Assert.Equal(("invalid_value", string.Empty, $"invalid_request: unhashable type: '{type}'"),
+        Assert.Equal(("wrong_type", field, $"invalid_request: {field}: must be a string"),
             (error.Reason, error.Field, error.Message));
-    }
-
-    [Fact]
-    public void AScalarNonStringTagIsStillRefusedByThePort()
-    {
-        var error = Refusal<InvalidRequestException>(d => Item(d)["tags"] = JsonNode.Parse("[1]"));
-        Assert.Equal("invalid_request: a int member is not accepted where a string is expected", error.Message);
     }
 
     [Fact]
@@ -305,5 +326,80 @@ public sealed class RequestRulesTests
         data["configuration"]!["effort_budget"] = budget;
         RequestRules.Check(Parse(data));
         Assert.NotNull(JsonApi.PackFromJson(Parse(data)));
+    }
+
+    private const string UnitsPastTheCeiling = "invalid_request: /items: must hold at most 1000000 units in all";
+
+    [Fact]
+    public void TheItemsHoldAtMostAMillionUnitsInAllOnEitherPath()
+    {
+        var one = Refusal<InvalidRequestException>(data => data["items"]![0]!["quantity"] = 1_000_001);
+        var two = Refusal<InvalidRequestException>(data =>
+        {
+            data["items"]![0]!["quantity"] = 600_000;
+            data["items"]!.AsArray().Add(JsonNode.Parse("""
+                {"id": "second", "quantity": 400001, "dimensions": {"length": "100", "width": "100", "height": "100"}}
+                """));
+        });
+        var objects = Assert.Throws<InvalidRequestException>(() => new Packvium.Packing.Packer().Pack(
+            [new Item("cube", Dimensions.Mm("100", "100", "100"), quantity: 600_000),
+             new Item("second", Dimensions.Mm("100", "100", "100"), quantity: 400_001)],
+            [new Container("box", Dimensions.Mm("200", "100", "200"))]));
+        foreach (var refusal in new[] { one, two, objects })
+        {
+            Assert.Equal(("above_maximum", "/items", UnitsPastTheCeiling), (refusal.Reason, refusal.Field, refusal.Message));
+        }
+        var atTheCeiling = Request();
+        atTheCeiling["items"]![0]!["quantity"] = 1_000_000;
+        RequestRules.Check(Parse(atTheCeiling));
+    }
+
+    private const string BilledPastTheCeiling =
+        "invalid_request: /containers: must bill at most 9223372036854775807 weight ticks in all across the containers the items can open";
+
+    /// <summary>A request billed in millimetres and pounds at a divisor of 1, so a 2000 mm cube bills about 2.9e19 ticks.</summary>
+    private static Action<Node> Billed(string objective, int sideMm, int quantity) => data =>
+    {
+        data["configuration"] = JsonNode.Parse($$"""
+            {"solver_profile": "fast", "objective": "{{objective}}", "dimensional_weight_divisor": 1,
+             "dimensional_weight_length_unit": "mm", "dimensional_weight_weight_unit": "lb"}
+            """);
+        data["items"]![0]!["quantity"] = quantity;
+        data["containers"]![0]!["quantity"] = quantity;
+        data["containers"]![0]!["inner_dimensions"] = JsonNode.Parse(
+            $$"""{"length": "{{sideMm}}", "width": "{{sideMm}}", "height": "{{sideMm}}"}""");
+    };
+
+    private static Packvium.Packing.Packer BilledPacker(string objective) => new(new PackingConfig(
+        profile: SolverProfile.Fast, objective: objective, dimensionalWeightDivisor: 1,
+        dimensionalWeightLengthUnit: "mm", dimensionalWeightWeightUnit: "lb"));
+
+    [Fact]
+    public void TheWeightABillingObjectiveCouldSumIsHeldToTheCeilingOnEitherPath()
+    {
+        var oneBigCube = Refusal<InvalidRequestException>(Billed("shipping_cost", 2000, 1));
+        var threeTogether = Refusal<InvalidRequestException>(Billed("shipping_cost", 1000, 3));
+        var objects = Assert.Throws<InvalidRequestException>(() => BilledPacker("shipping_cost").Pack(
+            [new Item("cube", Dimensions.Mm("100", "100", "100"))],
+            [new Container("box", Dimensions.Mm("2000", "2000", "2000"), quantity: 1)]));
+        foreach (var refusal in new[] { oneBigCube, threeTogether, objects })
+        {
+            Assert.Equal(("above_maximum", "/containers", BilledPastTheCeiling),
+                (refusal.Reason, refusal.Field, refusal.Message));
+        }
+    }
+
+    [Fact]
+    public void ABoxBillingUnderTheCeilingOrAnObjectiveThatBillsNothingIsAdmitted()
+    {
+        foreach (var edit in new[] { Billed("shipping_cost", 1000, 1), Billed("default", 2000, 1) })
+        {
+            var data = Request();
+            edit(data);
+            RequestRules.Check(Parse(data));
+        }
+        BilledPacker("default").Pack(
+            [new Item("cube", Dimensions.Mm("100", "100", "100"))],
+            [new Container("box", Dimensions.Mm("2000", "2000", "2000"), quantity: 1)]);
     }
 }
