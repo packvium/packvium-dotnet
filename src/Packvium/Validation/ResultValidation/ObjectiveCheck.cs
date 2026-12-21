@@ -17,10 +17,10 @@ internal static class ObjectiveCheck
     /// <summary>The reported score, after checking it against the recomputed one. O(containers · placements + unpacked + item types).</summary>
     public static ImmutableArray<BigInteger> Check(JsonValue request, JsonValue result, RequestContext context, Ordered<ContainerSpec> fabricated, List<ResultIssue> issues)
     {
-        var configuration = Json.Get(request, "configuration", Json.EmptyObject);
-        var selected = Json.Get(configuration, "objective", new JsonString("default"));
+        var configuration = Json.Field(request, "configuration", Json.EmptyObject);
+        var selected = Json.Field(configuration, "objective", new JsonString("default"));
         var reportedName = Json.Get(result, "objective");
-        if ((Json.Contains(configuration, "objective") || reportedName is not JsonNull) && !Json.PyEquals(reportedName, selected))
+        if ((Json.Get(configuration, "objective") is not JsonNull || reportedName is not JsonNull) && !Json.PyEquals(reportedName, selected))
         {
             issues.Add(Issues.Of("objective_mismatch", $"reported {PyFormat.Repr(reportedName)}, requested {PyFormat.Repr(selected)}"));
         }
@@ -196,9 +196,9 @@ internal static class RateCard
         {
             if (grams <= bound)
             {
-                var floor = Json.PyInt(Json.Get(table, "minimum_charge_minor", new JsonInteger(0)), "minimum_charge_minor");
+                var floor = Json.PyInt(Json.Field(table, "minimum_charge_minor", new JsonInteger(0)), "minimum_charge_minor");
                 var baseCharge = BigInteger.Max(price, floor);
-                var permille = Json.PyInt(Json.Get(table, "fuel_surcharge_permille", new JsonInteger(0)), "fuel_surcharge_permille");
+                var permille = Json.PyInt(Json.Field(table, "fuel_surcharge_permille", new JsonInteger(0)), "fuel_surcharge_permille");
                 return baseCharge + Exact.CeilDiv(baseCharge * permille, 1000);
             }
         }

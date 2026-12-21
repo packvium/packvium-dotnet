@@ -36,20 +36,15 @@ public sealed class Release19BehaviourTests
 
     private static string Refusal(string body) => Assert.ThrowsAny<InvalidRequestException>(() => Pack(body)).Message;
 
-    /// <summary>
-    /// The reference engine carries this billed weight past 2^63 and answers; this port, as at 1.8,
-    /// stops on its 64-bit weight rather than rank a wrapped number.
-    /// </summary>
+    /// <summary>A billed weight past 2^63 - 1 ticks is refused up front, not left to wrap in the pack.</summary>
     [Theory]
     [InlineData("shipping_cost")]
     [InlineData("lowest_landed_cost")]
-    public void ABilledWeightPastSixtyFourBitsStopsThePack(string objective)
-    {
-        var error = Assert.Throws<OverflowException>(() => Pack($$"""
+    public void ABilledWeightPastSixtyFourBitsIsRefused(string objective) =>
+        Assert.Equal("invalid_request: /containers: must bill at most 9223372036854775807 weight ticks in all across the containers the items can open",
+            Refusal($$"""
             "configuration": {"objective": "{{objective}}", "dimensional_weight_divisor": 5000, "solver_profile": "fast"},
             """ + VastParcel));
-        Assert.Equal("weight exceeds the 64-bit tick range", error.Message);
-    }
 
     [Fact]
     public void ABoxPastTenToTheThirtyCubicTicksIsRefused() =>

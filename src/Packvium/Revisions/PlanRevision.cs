@@ -168,7 +168,7 @@ public static class PlanRevision
             {
                 continue;
             }
-            var instance = JsonValues.WholeNumber(entry.Get("container_instance") ?? new JsonInteger(1));
+            var instance = JsonValues.WholeNumber(entry.GetPresent("container_instance") ?? new JsonInteger(1));
             var stockId = $"{machineId}@{revision}#{(instance is { } number ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : "None")}";
             if (!named.ContainsKey(stockId))
             {
@@ -424,6 +424,25 @@ public static class PlanRevision
         ("approved", approved),
         ("events", new JsonArray(events)),
         ("request", request));
+
+    /// <summary>
+    /// A revision's events after the same admission <see cref="VerifyChain"/> applies, each with its
+    /// admitted integer sequence, so a caller never spells an id from the unvalidated JSON value.
+    /// O(E + n) for E events and a revision of size n. Not public surface.
+    /// </summary>
+    internal static ImmutableArray<(long Sequence, JsonObject Event)> AdmittedEvents(JsonValue document)
+    {
+        var revision = RequireRevision(document);
+        var hulls = HullTypes(revision.Require("request"));
+        return
+        [
+            .. ((JsonArray)revision.Require("events")).Items.Select(raw =>
+            {
+                var @event = RequireShape(raw, hulls);
+                return (Sequence(@event), @event);
+            }),
+        ];
+    }
 
     private static JsonObject RequireRevision(JsonValue document)
     {
@@ -705,9 +724,9 @@ public static class PlanRevision
         /// </summary>
         private static JsonObject Identity(JsonObject entry)
         {
-            var bare = entry.Contains("placement_id")
-                ? new JsonObject(entry.Members.Where(member => member.Key != "placement_id"))
-                : entry;
+            // A null instance or position is the default, so it is left out like an absent one.
+            var bare = new JsonObject(entry.Members.Where(member => member.Key != "placement_id"
+                && !(member.Key is "container_instance" or "position" && member.Value is JsonNull)));
             return bare.Contains("container_instance") ? bare : bare.With("container_instance", new JsonInteger(1));
         }
     }

@@ -294,7 +294,8 @@ public sealed class SolverOrchestrator(
                 start = refined;
             }
             var stats = new SearchStats();
-            var budget = StartBudget(deadline, effortBudget, stats, weightsLeft[position], weights[position]);
+            var budget = StartBudget(deadline, effortBudget, stats, weightsLeft[position],
+                RunsUnsliced(start.Solver) ? weightsLeft[position] : weights[position]);
             var startConfig = StartConfig(start.OrderName, config);
             var outcome = AcrossContainers(start.Solver, start.Order, containers, startConfig, stats, budget, preloaded);
             var (wallReached, effortReached) = LimitsReached(outcome.Reached, budget.EffortStopped, budget.RemainingNs);
@@ -313,6 +314,9 @@ public sealed class SolverOrchestrator(
         }
         return FinishPortfolio(items, containers, deadline, results, records, preloaded);
     }
+
+    /// <summary>Whether a start runs on all the time left rather than its share of it. The block solver's lattice is cheap in counted work and is often the whole answer, so it runs on all the time left rather than its share of it, and the starts after it share what it leaves. Under an effort budget every start already gets all that is left. O(1).</summary>
+    internal static bool RunsUnsliced(ISingleContainerSolver solver) => solver.Name == "homogeneous_blocks";
 
     /// <summary>
     /// The configuration one portfolio start searches with: the greedy orderings and their
@@ -692,9 +696,59 @@ public sealed class SolverOrchestrator(
     private static List<Container> CostOrder(IReadOnlyList<Container> containers) =>
         [.. containers.OrderBy(c => SortKey.Of(c.CostMinor, c.InnerDimensions.Volume, c.Id))];
 
+    /// <summary>
+    /// The greedy container plan; under <c>lowest_cost</c>, the cheaper of two. Opening the
+    /// container that seats the most pieces is right when one box holds the order, and opening the one
+    /// whose projected cost is least is right when several cheap boxes hold it: on 73 conformance
+    /// requests each lost to the other somewhere. Both plans are built and the objective's own score
+    /// keeps the better, the first on a tie, so no answer costs more than before. Twice the
+    /// container-planning work, for this objective only: O(rounds * c * S) as before with a constant
+    /// of two, plus O(p) to score each plan.
+    /// </summary>
     private Outcome AcrossContainersGreedy(ISingleContainerSolver solver, ImmutableArray<ItemInstance> items,
         ImmutableArray<Container> containers, PackingConfig config, SearchStats stats, Deadline deadline,
         (Plan Plan, bool Reached) opened)
+    {
+        var plan = GreedyPlan(solver, items, containers, config, stats, deadline, opened, projectedCost: false);
+        if (config.Objective != "lowest_cost" || containerSelector is not DefaultContainerSelector)
+        {
+            return plan;
+        }
+        if (plan.Reached || deadline.Expired || !ProjectedCostCanBeat(plan.Packed, containers))
+        {
+            return plan;
+        }
+        var projected = GreedyPlan(solver, items, containers, config, stats, deadline, opened, projectedCost: true);
+        if (projected.Reached)
+        {
+            return plan;
+        }
+        var first = ScorePlan(plan.Packed, [.. plan.Unpacked.Select(unpacked => unpacked.Instance)], config);
+        var second = ScorePlan(projected.Packed, [.. projected.Unpacked.Select(unpacked => unpacked.Instance)], config);
+        return second < first ? projected : plan;
+    }
+
+    /// <summary>
+    /// Whether the projected-cost greedy plan could cost less than <paramref name="packed"/>.
+    /// Not when every type costs the same: the projected cost then orders trials as the pieces they
+    /// seat do, so the plan would be the same. Not when <paramref name="packed"/> already costs no more
+    /// than the cheapest type, since any plan opens at least one container. O(c + p).
+    /// </summary>
+    private static bool ProjectedCostCanBeat(IReadOnlyList<PackedContainer> packed, IReadOnlyList<Container> containers)
+    {
+        var cheapest = containers.Min(container => container.CostMinor);
+        var dearest = containers.Max(container => container.CostMinor);
+        // A made-to-measure box is priced as fabricated, so its trials differ in cost.
+        if (cheapest == dearest && containers.All(container => container.MadeToMeasure is null))
+        {
+            return false;
+        }
+        return packed.Aggregate(Int128.Zero, (sum, box) => sum + box.Container.CostMinor) > cheapest;
+    }
+
+    private Outcome GreedyPlan(ISingleContainerSolver solver, ImmutableArray<ItemInstance> items,
+        ImmutableArray<Container> containers, PackingConfig config, SearchStats stats, Deadline deadline,
+        (Plan Plan, bool Reached) opened, bool projectedCost)
     {
         var (start, reached) = opened;
         var remaining = start.Remaining.ToList();
@@ -738,7 +792,7 @@ public sealed class SolverOrchestrator(
                     }
                     continue;
                 }
-                var score = RoundScore(one, roundItems.Length, config);
+                var score = RoundScore(one, roundItems.Length, config, projectedCost);
                 if (best is null || score < best.Value.Score)
                 {
                     best = (score, one);
@@ -778,11 +832,21 @@ public sealed class SolverOrchestrator(
     /// made-to-measure trial prices the box that ships: weight-priced objectives rank by what the
     /// carrier bills, <c>maximum_volume</c> by the volume loaded unless a caller chose the selector.
     /// </summary>
-    private SortKey RoundScore(SingleContainerSolution one, int roundCount, PackingConfig config)
+    private SortKey RoundScore(SingleContainerSolution one, int roundCount, PackingConfig config, bool projectedCost = false)
     {
         var container = one.State.Container;
         if (config.Objective is not ("shipping_cost" or "lowest_landed_cost") || config.DimensionalWeightDivisor is null)
         {
+            if (projectedCost)
+            {
+                // The round keeps the trial whose container, opened as often as the round's
+                // items would need, costs least, not the one that seated the most pieces. The product
+                // is held in 128 bits: 2^53 - 1 times a million items passes 64. O(1).
+                var seated = one.State.PlacementCount;
+                var needed = Units.IntMath.CeilDiv(roundCount, Math.Max(seated, 1));
+                return SortKey.Of((Int128)container.CostMinor * needed, -seated, container.CostMinor,
+                    container.InnerDimensions.Volume - one.State.UsedVolumeTicks, container.Id);
+            }
             if (config.RanksByVolume && containerSelector is DefaultContainerSelector)
             {
                 var used = one.State.UsedVolumeTicks;
@@ -972,7 +1036,7 @@ public sealed class SolverOrchestrator(
                 {
                     return (trial, trials);
                 }
-                var key = RoundScore(trial, items.Length, config);
+                var key = RoundScore(trial, items.Length, config, projectedCost: false);
                 if (best is null || key < bestKey!)
                 {
                     (best, bestKey) = (trial, key);

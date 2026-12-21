@@ -53,7 +53,7 @@ internal static class Facts
         {
             throw MalformedResultException.ContractBreak("algorithm.effort_limit_reached must be a boolean");
         }
-        var budget = Json.Get(Json.Get(request, "configuration", Json.EmptyObject), "effort_budget");
+        var budget = Json.Get(Json.Field(request, "configuration", Json.EmptyObject), "effort_budget");
         if (budget is JsonNull)
         {
             if (effortLimited)

@@ -140,11 +140,12 @@ public static class FixedPlacementShapes
         var itemType = ((JsonString)entry.Require("item_type")).Value;
         RequestFieldRules.FixedOrientation((entry.Require("orientation") as JsonString)?.Value, hullTypes.Contains(itemType),
             where, field + "/orientation");
-        if (JsonValues.WholeNumber(entry.Get("container_instance") ?? new JsonInteger(1)) is not (>= 1 and var instance))
+        // A null instance or position is the default, as for every optional field (docs/ERRORS.md).
+        if (JsonValues.WholeNumber(entry.GetPresent("container_instance") ?? new JsonInteger(1)) is not (>= 1 and var instance))
         {
             throw Malformed($"{where}.container_instance counts from 1", field + "/container_instance");
         }
-        var position = entry.Get("position") ?? new JsonObject([]);
+        var position = entry.GetPresent("position") ?? new JsonObject([]);
         RequirePointShape(position, $"{where}.position", field + "/position", Malformed);
         var point = (JsonObject)position;
         foreach (var axis in Axes)
@@ -154,17 +155,25 @@ public static class FixedPlacementShapes
                 RequireCoordinate(coordinate, $"{where}.position.{axis}", $"{field}/position/{axis}", unit);
             }
         }
-        long Ticks(string axis) => Measures.Length(point.Get(axis) ?? new JsonInteger(0), unit).Ticks;
+        long Ticks(string axis) => point.Get(axis) is { } value ? CoordinateTicks(value, unit) : 0;
         RequirePlacementId(entry.Get("placement_id"), $"{((JsonString)entry.Require("container_type")).Value}#{instance}",
             new Point(Ticks("x"), Ticks("y"), Ticks("z")), itemType, ((JsonString)entry.Require("orientation")).Value,
             where, field);
     }
 
+    /// <summary>
+    /// Where a coordinate past 2^53 - 1 ticks is read. Every container is at most 2^53 - 1 ticks on
+    /// a side, so admission finds the entry outside its container, as the reference does with its
+    /// exact integers (docs/ERRORS.md), and no sum of a position and a side overflows.
+    /// </summary>
+    private const long BeyondExact = CanonicalJsonWriter.MaxExactMagnitude + 1;
+
     private static void RequireCoordinate(JsonValue value, string where, string field, string unit)
     {
+        long ticks;
         try
         {
-            _ = Measures.Length(value, unit);
+            ticks = CoordinateTicks(value, unit);
         }
         catch (Exception error) when (error is ArgumentException or ArithmeticException or FormatException
                                           or KeyNotFoundException)
@@ -173,18 +182,42 @@ public static class FixedPlacementShapes
                 ? Malformed($"{where} cannot be negative", field)
                 : Malformed($"{where} is a measure", field);
         }
+        if (ticks < 0)
+        {
+            throw Malformed($"{where} cannot be negative", field);
+        }
+    }
+
+    /// <summary>
+    /// A coordinate's ticks, at most <see cref="BeyondExact"/>. A whole number past 2^53 - 1, or a
+    /// measure past a <c>long</c>, is still a length; a negative whole one reads as -1.
+    /// </summary>
+    private static long CoordinateTicks(JsonValue value, string unit)
+    {
+        if (JsonValues.BeyondExactRange(value))
+        {
+            return value is JsonInteger { Value.Sign: < 0 } or JsonFloat { Value: < 0 } ? -1 : BeyondExact;
+        }
+        try
+        {
+            return Math.Min(Measures.Length(value, unit).Ticks, BeyondExact);
+        }
+        catch (TickRangeException)
+        {
+            return BeyondExact;
+        }
     }
 
     private static FixedPlacement ReadEntry(JsonObject entry, string unit)
     {
-        var position = (JsonObject?)entry.Get("position") ?? new JsonObject([]);
-        long Axis(string axis) => Measures.Length(position.Get(axis) ?? new JsonInteger(0), unit).Ticks;
+        var position = (JsonObject?)entry.GetPresent("position") ?? new JsonObject([]);
+        long Axis(string axis) => position.Get(axis) is { } value ? CoordinateTicks(value, unit) : 0;
         return new FixedPlacement(
             ((JsonString)entry.Require("item_type")).Value,
             ((JsonString)entry.Require("container_type")).Value,
             new Point(Axis("x"), Axis("y"), Axis("z")),
             Rotations.Parse(((JsonString)entry.Require("orientation")).Value),
-            JsonValues.WholeNumber(entry.Get("container_instance") ?? new JsonInteger(1))!.Value,
+            JsonValues.WholeNumber(entry.GetPresent("container_instance") ?? new JsonInteger(1))!.Value,
             entry.Get("placement_id") is JsonString identifier ? identifier.Value : null);
     }
 }

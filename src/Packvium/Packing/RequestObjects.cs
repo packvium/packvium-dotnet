@@ -51,12 +51,37 @@ internal static class RequestObjects
             containers.Select(container => container.TareWeight.Ticks));
         AdmissionCeiling.TotalMoneyMinor(items.Aggregate(System.Numerics.BigInteger.Zero, (sum, item) => sum + item.Quantity),
             containers.Select(ContainerMoney));
+        AdmissionCeiling.TotalItemUnits(items.Select(item => (long)item.Quantity));
+        CheckTotalBilledWeight(items, containers, config);
         var hullTypes = items.Where(item => item.ShapeType == ShapeType.ConvexHull).Select(item => item.Id)
             .ToHashSet(StringComparer.Ordinal);
         for (var index = 0; index < fixedPlacements.Count; index++)
         {
             CheckFixedPlacement(fixedPlacements[index], index, hullTypes);
         }
+    }
+
+    /// <summary>
+    /// The weight a billing objective could sum, as the JSON rules read it. O(items + c log c).
+    /// </summary>
+    private static void CheckTotalBilledWeight(IReadOnlyList<Item> items, IReadOnlyList<Container> containers,
+        PackingConfig config)
+    {
+        if (!AdmissionCeiling.BillsDimensionalWeight(config.Objective, config.DimensionalWeightDivisor))
+        {
+            return;
+        }
+        var itemCount = items.Aggregate(System.Numerics.BigInteger.Zero, (sum, item) => sum + item.Quantity);
+        var itemWeight = items.Aggregate(System.Numerics.BigInteger.Zero,
+            (sum, item) => sum + (System.Numerics.BigInteger)item.Quantity * item.Weight.Ticks);
+        AdmissionCeiling.TotalBilledWeight(itemCount, itemWeight, config.DimensionalWeightDivisor!.Value,
+            config.DimensionalWeightLengthUnit, config.DimensionalWeightWeightUnit,
+            containers.Select(container => new AdmissionCeiling.BilledContainer(container.ExactQuantity,
+                Triple.Of(container.InnerDimensions),
+                container.OuterDimensions is { } outer ? Triple.Of(outer) : null,
+                container.PalletOverhangLimit?.Length.Ticks ?? 0, container.PalletOverhangLimit?.Width.Ticks ?? 0,
+                container.TareWeight.Ticks)),
+            config.MaxContainers);
     }
 
     /// <summary>
@@ -112,6 +137,7 @@ internal static class RequestObjects
             ("container_plan_beam_width", config.ContainerPlanBeamWidth, 1),
             ("container_plan_node_limit", config.ContainerPlanNodeLimit, 1),
             ("dimensional_weight_divisor", config.DimensionalWeightDivisor, 1),
+            ("seed", config.Seed, -MaxExactMagnitude),
         ];
         foreach (var (name, value, minimum) in integers)
         {

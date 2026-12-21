@@ -106,10 +106,56 @@ public sealed class RequestObjectsCorpusTests
         ["item-quantity-text"] = Coerced,
         ["item-accepts-stacking-groups-not-list"] = Coerced,
         ["container-access-directions-not-list"] = Coerced,
+        ["configuration.seed=7.5"] = Coerced,
+        ["configuration.seed=\"7\""] = Coerced,
+        ["configuration.seed=true"] = Coerced,
+        ["configuration.seed=0.5"] = Coerced,
+        ["configuration.seed=1e-1"] = Coerced,
+        ["configuration.seed=[]"] = Coerced,
+        ["configuration.seed={}"] = Coerced,
+        ["configuration.seed=[7]"] = Coerced,
+        ["configuration.seed={\"value\":7}"] = Coerced,
+        ["configuration.seed=\"\""] = Coerced,
+        ["configuration.seed=false"] = Coerced,
+        ["configuration.seed=-(2^63+1)"] = Typed + ": PackingConfig.Seed is a long",
+        ["configuration.seed=-1e22"] = Typed + ": PackingConfig.Seed is a long",
+        ["configuration.seed=123456789012345678901234567890"] = Typed + ": PackingConfig.Seed is a long",
+        ["configuration.seed=2^63+1"] = Typed + ": PackingConfig.Seed is a long",
+        ["configuration.seed=2^64+1"] = Typed + ": PackingConfig.Seed is a long",
+        ["configuration.seed=1e300"] = Typed + ": PackingConfig.Seed is a long",
+        ["configuration.seed=-1e300"] = Typed + ": PackingConfig.Seed is a long",
         ["item-quantity-beyond-exact"] = Typed + ": Item.Quantity is an int",
+        ["item.quantity=2^64+1"] = Typed + ": Item.Quantity is an int",
+        ["item.quantity=-(2^64+1)"] = Typed + ": Item.Quantity is an int",
+        ["item.quantity=10^308"] = Typed + ": Item.Quantity is an int",
+        ["item.quantity=-10^308"] = Typed + ": Item.Quantity is an int",
+        ["item.dimensions.length=2^64+1"] = SixtyFourBit,
+        ["item.dimensions.length=10^308"] = SixtyFourBit,
         ["effort-limit-text"] = Typed,
         ["item-stacking-group-number"] = Typed,
         ["item-accepts-stacking-groups-entry-number"] = Typed,
+        // F-2: an Item and a Container hold their tag lists as sets of strings.
+        ["item-tags-not-list"] = Typed,
+        ["item-tags-entry-number"] = Typed,
+        ["item-incompatible-tags-not-list"] = Letters,
+        ["item-incompatible-tags-entry-null"] = Typed,
+        ["item-eligible-container-tags-not-list"] = Coerced,
+        // F-10: a list field written as an object keyed "0", "1", ...; the objects hold lists.
+        ["item-allowed-rotations-index-keyed-object"] = "an object where a list belongs; the objects are built from lists",
+        ["item-tags-index-keyed-object"] = "an object where a list belongs; the objects are built from lists",
+        ["container-access-directions-index-keyed-object"] = "an object where a list belongs; the objects are built from lists",
+        ["items-index-keyed-object"] = "an object where a list belongs; the objects are built from lists",
+        ["item-eligible-container-tags-entry-number"] = Typed,
+        ["container-tags-not-list"] = Letters,
+        ["container-tags-entry-number"] = Typed,
+        ["item-hull-vertices-before-tag-lists"] = "an Item's hull vertices are a sequence of points; a number is not one",
+        ["container-tag-limits-before-tags"] = ConstructorFirst,
+        // F-1: ticks are 64-bit, and a Point cannot hold a negative coordinate.
+        ["fixed-position-whole-number-past-2^53"] = SixtyFourBit,
+        ["fixed-position-whole-number-past-2^63"] = SixtyFourBit,
+        ["fixed-position-1e300"] = SixtyFourBit,
+        ["fixed-placement-id-beside-a-whole-number-past-2^53"] = SixtyFourBit,
+        ["fixed-position-negative-past-2^53"] = NegativePosition,
         ["currency-number"] = Typed + ": the request currency is a string",
         ["currency-list"] = Typed + ": the request currency is a string",
         ["rate-table-currency-number"] = Typed + ": RateTable.Currency is a string",
@@ -184,7 +230,7 @@ public sealed class RequestObjectsCorpusTests
     };
 
     /// <summary>Pinned, so the skip set cannot grow without this line changing too.</summary>
-    private const int Skipped = 131;
+    private const int Skipped = 174;
 
     private sealed record Refusal(Exception? Error, string Stage);
 

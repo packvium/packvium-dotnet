@@ -14,7 +14,9 @@ namespace Packvium.Intelligence;
 /// untouched history. It adds no second evaluator and no second store.
 ///
 /// Every ledger event's id is the decision, the SHA-256 of the revision that recorded it and the
-/// event's sequence, so evidence names one hashed, versioned document. Recording only calls
+/// event's admitted integer sequence, so evidence names one hashed, versioned document. A revision is
+/// admitted the way <see cref="PlanRevision.VerifyChain"/> admits it before any id is spelled, and a
+/// malformed one is refused with <see cref="PlanRevisionException"/>. Recording only calls
 /// <see cref="OutcomeLedger.Record"/>, which never replaces an event, and never reads back or
 /// changes the plan or the revision, so re-recording is idempotent. No solver, validator or
 /// request reads the ledger. A revision takes no clock, so the integrator passes
@@ -35,18 +37,15 @@ public static class RevisionOutcomes
     /// <summary>The ledger events one revision's exceptions become; the root records none. O(E + n) for E events and a revision of size n.</summary>
     public static ImmutableArray<OutcomeEvent> Events(JsonValue revision, string decisionId, long recordedAt)
     {
-        if (revision is not JsonObject document || document.Get("format") is not JsonString { Value: PlanRevision.Format })
-        {
-            throw new PlanRevisionException("invalid_revision", $"not a {PlanRevision.Format} document");
-        }
-        var digest = PlanRevision.Digest(document);
+        var events = PlanRevision.AdmittedEvents(revision);
+        var digest = PlanRevision.Digest(revision);
         return
         [
-            .. ((JsonArray)document.Require("events")).Items.Cast<JsonObject>().Select(@event =>
+            .. events.Select(admitted =>
             {
-                var type = ((JsonString)@event.Require("type")).Value;
-                return new OutcomeEvent($"{decisionId}@{digest}#{PythonText(@event.Require("sequence"))}", decisionId,
-                    Types[type], Payload(type, @event), recordedAt);
+                var type = ((JsonString)admitted.Event.Require("type")).Value;
+                return new OutcomeEvent($"{decisionId}@{digest}#{admitted.Sequence.ToString(CultureInfo.InvariantCulture)}",
+                    decisionId, Types[type], Payload(type, admitted.Event), recordedAt);
             }),
         ];
     }
@@ -66,13 +65,5 @@ public static class RevisionOutcomes
             ["item_type"] = ((JsonObject)@event.Require("placement")).Require("item_type"),
             ["container_type"] = ((JsonObject)@event.Require("placement")).Require("container_type"),
         },
-    };
-
-    /// <summary>A sequence as Python's f-string writes it: <c>1</c>, or <c>1.0</c> for a float.</summary>
-    private static string PythonText(JsonValue sequence) => sequence switch
-    {
-        JsonInteger integer => integer.Value.ToString(CultureInfo.InvariantCulture),
-        JsonFloat number => PythonFloat.Repr(number.Value),
-        _ => JsonValues.Spelling(sequence),
     };
 }

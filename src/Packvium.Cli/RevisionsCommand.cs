@@ -2,17 +2,18 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Packvium.Domain;
+using Packvium.Intelligence;
 using Packvium.Revisions;
 using Packvium.Serialization;
 
 namespace Packvium.Cli;
 
 /// <summary>
-/// <c>packvium revisions</c>: a test-only subcommand that runs plan-revision operations and request
-/// admission in a batch. stdin is a JSON list of cases;
+/// <c>packvium revisions</c>: a test-only subcommand that runs plan-revision operations, request
+/// admission and request packing in a batch. stdin is a JSON list of cases;
 /// stdout is one canonical JSON line per case, in order: <c>{"error", "json", "message"}</c>, and
-/// for a refused <c>admit</c> also its <c>reason</c> and <c>field</c>. A refusal is an outcome,
-/// not a failure, so the probe exits 0 unless it cannot run at all.
+/// for a refused <c>admit</c> or <c>pack</c> also its <c>reason</c> and <c>field</c>. A refusal is an
+/// outcome, not a failure, so the probe exits 0 unless it cannot run at all.
 /// </summary>
 internal static class RevisionsCommand
 {
@@ -29,7 +30,8 @@ internal static class RevisionsCommand
 
     /// <summary>
     /// One case's outcome: the canonical document, issue list or digest; or the code and message
-    /// it was refused with. <c>admit</c> packs the request through the ordinary JSON entry point.
+    /// it was refused with. <c>admit</c> and <c>pack</c> pack the request through the ordinary JSON
+    /// entry point.
     /// </summary>
     internal static JsonObject Outcome(JsonObject @case)
     {
@@ -41,12 +43,12 @@ internal static class RevisionsCommand
         {
             return Answer(new JsonString(refusal.Code), new JsonString(refusal.Message), JsonNull.Instance);
         }
-        catch (InvalidRequestException refusal) when (Op(@case) == "admit")
+        catch (InvalidRequestException refusal) when (Op(@case) is "admit" or "pack")
         {
             return Answer(new JsonString(refusal.Code), new JsonString(refusal.Message), JsonNull.Instance,
                 ("reason", new JsonString(refusal.Reason)), ("field", new JsonString(refusal.Field)));
         }
-        catch (UnsupportedFeatureException refusal) when (Op(@case) == "admit")
+        catch (UnsupportedFeatureException refusal) when (Op(@case) is "admit" or "pack")
         {
             return Answer(new JsonString(UnsupportedFeatureException.Code), new JsonString(refusal.Message), JsonNull.Instance);
         }
@@ -75,14 +77,31 @@ internal static class RevisionsCommand
         ])),
         "digest" => PlanRevision.Digest(@case.Require("document")),
         "admit" => Admitted(@case.Require("request")),
+        "pack" => Packed(@case.Require("request")),
+        "outcome_events" => PlanRevision.CanonicalJson(OutcomeEvents(@case)),
         var op => throw new ArgumentException($"unknown op {op}"),
     };
+
+    private static JsonArray OutcomeEvents(JsonObject @case) => new([
+        .. RevisionOutcomes.Events(@case.Require("revision"), ((JsonString)@case.Require("decision_id")).Value,
+            JsonValues.WholeNumber(@case.Require("recorded_at"))!.Value).Select(outcome => (JsonValue)new JsonObject([
+            new KeyValuePair<string, JsonValue>("event_id", new JsonString(outcome.EventId)),
+            new KeyValuePair<string, JsonValue>("decision_id", new JsonString(outcome.DecisionId)),
+            new KeyValuePair<string, JsonValue>("event_type", new JsonString(outcome.EventType.Value())),
+            new KeyValuePair<string, JsonValue>("payload", new JsonObject(outcome.Payload)),
+            new KeyValuePair<string, JsonValue>("recorded_at", new JsonInteger(outcome.RecordedAt)),
+        ])),
+    ]);
 
     private static string Admitted(JsonValue request)
     {
         JsonApi.PackFromJson(request);
         return "admitted";
     }
+
+    /// <summary>The result document the command line writes to stdout for the same request.</summary>
+    private static string Packed(JsonValue request) =>
+        PythonJson.Dumps(JsonApi.PackFromJson(request), sortKeys: true, indent: 2);
 
     private static JsonObject Answer(JsonValue error, JsonValue message, JsonValue json,
         params (string Key, JsonValue Value)[] extra) => new(

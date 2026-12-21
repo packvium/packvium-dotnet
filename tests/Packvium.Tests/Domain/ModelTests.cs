@@ -58,7 +58,7 @@ public sealed class ModelTests
         var packed = new PackedContainer(container, 1, placements);
         Assert.Equal(16_000_000_000, packed.PayloadWeight.Ticks);
         Assert.Equal(16_800_000_000, packed.GrossWeight.Ticks);
-        Assert.Equal(Int128.Parse("8192000000000000000"), packed.UsedVolume);
+        Assert.Equal(Int128.Parse("8192000000000000000", System.Globalization.CultureInfo.InvariantCulture), packed.UsedVolume);
         Assert.Equal(0.6666666666666666, packed.Utilization);
         Assert.Equal(333_333, packed.CentreOfMassOffsetPpm);
         Assert.Equal(1_600_000, packed.MaxZTicks);

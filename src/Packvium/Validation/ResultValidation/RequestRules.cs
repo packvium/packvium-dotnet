@@ -19,11 +19,11 @@ internal static class RequestRules
     public static void CheckFixedPlacements(JsonValue request, JsonValue result, string unit, List<ResultIssue> issues)
     {
         var requested = new Ordered<JsonArray>();
-        foreach (var entry in Json.Items(Json.Get(request, "fixed_placements", Json.EmptyList), "fixed_placements"))
+        foreach (var entry in Json.Items(Json.Field(request, "fixed_placements", Json.EmptyList), "fixed_placements"))
         {
-            var containerId = $"{PyFormat.Str(Json.At(entry, "container_type"))}#{PyFormat.Str(Json.Get(entry, "container_instance", new JsonInteger(1)))}";
+            var containerId = $"{PyFormat.Str(Json.At(entry, "container_type"))}#{PyFormat.Str(Json.Field(entry, "container_instance", new JsonInteger(1)))}";
             var itemType = Json.At(entry, "item_type");
-            var position = Json.Get(entry, "position", Json.EmptyObject);
+            var position = Json.Field(entry, "position", Json.EmptyObject);
             var ticks = Axes.Select(axis => (JsonValue)new JsonInteger(TickUnits.ToTicks(Json.Get(position, axis, new JsonInteger(0)), unit, TickUnits.Length)));
             Add(requested, [new JsonString(containerId), itemType, .. ticks, Json.At(entry, "orientation")]);
         }
@@ -105,7 +105,7 @@ internal static class RequestRules
             var group = Json.Get(raw, "group");
             if (group is not JsonNull)
             {
-                expected.Set(group, (expected.TryGet(group, out var sum) ? sum : 0) + Json.Int(Json.Get(raw, "quantity", new JsonInteger(1)), "quantity"));
+                expected.Set(group, (expected.TryGet(group, out var sum) ? sum : 0) + Json.Int(Json.Field(raw, "quantity", new JsonInteger(1)), "quantity"));
             }
         }
         foreach (var group in Json.Sorted(located.Keys))
@@ -128,7 +128,7 @@ internal static class RequestRules
     /// <summary>The reported solver, before any <c>:</c> variant, is one the request selected. O(solvers).</summary>
     public static void CheckSolverSelection(JsonValue request, JsonValue result, List<ResultIssue> issues)
     {
-        var selected = Json.Get(Json.Get(request, "configuration", Json.EmptyObject), "solvers", Json.EmptyList);
+        var selected = Json.Get(Json.Field(request, "configuration", Json.EmptyObject), "solvers", Json.EmptyList);
         if (!Json.Truthy(selected))
         {
             return;
