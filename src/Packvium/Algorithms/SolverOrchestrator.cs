@@ -15,7 +15,7 @@ public sealed class UnknownSolverException(string message) : ArgumentException(m
 /// The Portfolio / Chain of Responsibility: runs every (solver, item order) start under one
 /// deadline and returns all of their answers for the packer to rank. Sequential; without an
 /// effort budget each start gets an even slice of what remains, under one each start may use all
-/// of it, and a start that proves a single-type lattice complete ends the portfolio early.
+/// of it, and a complete single-type lattice leaves at most the added block start to run.
 /// </summary>
 public sealed class SolverOrchestrator(
     IReadOnlyList<IPlacementConstraint>? customConstraints = null,
@@ -39,6 +39,13 @@ public sealed class SolverOrchestrator(
     private readonly IReadOnlyList<ISingleContainerSolver> customSolvers = customSolvers ?? [];
     private readonly IContainerSelector containerSelector = containerSelector ?? new DefaultContainerSelector();
 
+    /// <summary>
+    /// The most <c>items x containers</c> a block start after a complete lattice may scan. Every
+    /// container a start opens walks the items still left, so its time grows with that product;
+    /// past this the lattice's own answer stands rather than spending the deadline.
+    /// </summary>
+    internal const long BlockStartScanLimit = 2_000_000;
+
     private sealed record Start(ISingleContainerSolver Solver, string OrderName, ImmutableArray<ItemInstance> Order);
 
     /// <summary>
@@ -47,15 +54,29 @@ public sealed class SolverOrchestrator(
     /// order they open: every start fills them first and keeps them, whatever else it does.
     /// </summary>
     public PortfolioRun Solve(ImmutableArray<ItemInstance> items, ImmutableArray<Container> containers,
-        PackingConfig config, Deadline deadline, ImmutableArray<PackedContainer> preloaded = default)
+        PackingConfig config, Deadline deadline, ImmutableArray<PackedContainer> preloaded = default) =>
+        Solve(items, containers, config, deadline, preloaded, null);
+
+    /// <summary>
+    /// <see cref="Solve(ImmutableArray{ItemInstance}, ImmutableArray{Container}, PackingConfig, Deadline, ImmutableArray{PackedContainer})"/>
+    /// given <paramref name="objectiveBound"/>, the request's lower bound in the objective's score
+    /// order, or null where none is stated. A complete lattice that attains it ends the search.
+    /// </summary>
+    internal PortfolioRun Solve(ImmutableArray<ItemInstance> items, ImmutableArray<Container> containers,
+        PackingConfig config, Deadline deadline, ImmutableArray<PackedContainer> preloaded,
+        ImmutableArray<long>? objectiveBound)
     {
         preloaded = preloaded.IsDefault ? [] : preloaded;
         var starts = Starts(items, config, containers);
+        Start? cutBlocks = null;
         if (config.EffortBudget?.MaxRestarts is { } restarts)
         {
-            starts = [.. starts.Take((int)Math.Min(restarts, int.MaxValue))];
+            var kept = (int)Math.Min(restarts, int.MaxValue);
+            cutBlocks = starts.Skip(kept).FirstOrDefault(start => IsAddedBlockStart(start.Solver));
+            starts = [.. starts.Take(kept)];
         }
-        var run = SolveSequential(items, containers, config, deadline, starts, config.EffortBudget, preloaded);
+        var run = SolveSequential(items, containers, config, deadline, starts, config.EffortBudget, preloaded,
+            objectiveBound, cutBlocks);
         return WithoutABlockStartThatOnlyTies(run, starts, config);
     }
 
@@ -67,12 +88,12 @@ public sealed class SolverOrchestrator(
     /// </summary>
     private static PortfolioRun WithoutABlockStartThatOnlyTies(PortfolioRun run, List<Start> starts, PackingConfig config)
     {
-        if (starts.Count == 0 || starts[^1].Solver is not HomogeneousBlockSolver { NodeLimit: not null } blocks)
+        if (starts.FirstOrDefault(start => IsAddedBlockStart(start.Solver)) is not { } addedStart)
         {
             return run;
         }
         var scorer = ObjectiveScorers.Resolve(config.Objective, config);
-        var added = $"{blocks.Name}:{starts[^1].OrderName}";
+        var added = $"{addedStart.Solver.Name}:{addedStart.OrderName}";
         var own = run.Solutions.Where(solution => solution.SolverName != added)
             .Select(solution => scorer.ScoreContainers(solution.Containers, solution.Unpacked)).ToList();
         if (own.Count == 0)
@@ -200,20 +221,21 @@ public sealed class SolverOrchestrator(
     private const long LateTypeRefinementWidth = 4;
 
     /// <summary>
-    /// The block start <c>fast</c> and <c>balanced</c> add to their own, or null. Only
-    /// where the lattice can express the whole request, where the items do not all lead alike a
-    /// lattice cannot honour the caller's say over which goes first, and one item type is the
-    /// grid's case, exact there.
+    /// The block start the portfolio adds to the profile's own, or null. Only where the lattice
+    /// can express the whole request, and never where the items do not all lead alike, since a
+    /// lattice cannot honour the caller's say over which goes first. Every profile adds it to a
+    /// request <see cref="GridSolver"/> takes: one lattice per container is not always the densest
+    /// packing of a type that is not a cube, and the strip it leaves can hold turned copies.
     /// </summary>
     private HomogeneousBlockSolver? BlockStart(ImmutableArray<ItemInstance> items, PackingConfig config,
         ImmutableArray<Container> containers)
     {
-        if (config.Profile is not (SolverProfile.Fast or SolverProfile.Balanced) || !config.Solvers.IsEmpty)
+        if (!config.Solvers.IsEmpty || customSolvers.Count > 0 || customConstraints.Count > 0)
         {
             return null;
         }
-        if (customSolvers.Count > 0 || customConstraints.Count > 0
-            || items.Select(item => item.Item.Id).Distinct(StringComparer.Ordinal).Count() < 2)
+        var fungible = GridSolver.Supports(items);
+        if (config.Profile is not (SolverProfile.Fast or SolverProfile.Balanced) && !fungible)
         {
             return null;
         }
@@ -222,9 +244,10 @@ public sealed class SolverOrchestrator(
             return null;
         }
         var modes = HomogeneousBlockSolver.Modes;
-        if (config.Profile == SolverProfile.Fast)
+        if (config.Profile == SolverProfile.Fast || fungible)
         {
-            // One enumeration, the one the objective ranks by: fast is latency-bound.
+            // One enumeration, the one the objective ranks by: fast is latency-bound, and where
+            // every item is the same box the most pieces are also the most volume.
             modes = config.RanksByVolume ? ["volume"] : ["count"];
         }
         var solver = new HomogeneousBlockSolver(modes: modes, nodeLimit: HomogeneousBlockSolver.StartNodeLimit);
@@ -242,13 +265,12 @@ public sealed class SolverOrchestrator(
             starts.AddRange(chosen.Select(order => new Start(solver, order.Name, order.Order)));
         }
         // Last, so a restart budget drops it first and the profile's own starts keep theirs.
-        if (orders.Count > 0 && BlockStart(items, config, containers) is { } blocks)
-        {
-            starts.Add(new Start(blocks, orders[0].Name, orders[0].Order));
-        }
+        List<Start> added = orders.Count > 0 && BlockStart(items, config, containers) is { } blocks
+            ? [new Start(blocks, orders[0].Name, orders[0].Order)]
+            : [];
         if (config.ContainerPlanBeamWidth <= 1 || config.Profile != SolverProfile.Quality)
         {
-            return starts;
+            return [.. starts, .. added];
         }
         var greedy = starts.Select(start => start.Solver.Name == "homogeneous_blocks"
             ? start
@@ -256,18 +278,19 @@ public sealed class SolverOrchestrator(
         var extreme = starts.FirstOrDefault(start => start.Solver.Name == "extreme_points");
         if (extreme is null)
         {
-            return greedy;
+            return [.. greedy, .. added];
         }
         var neighborhoods = items.Select(item => item.Item.Id).Distinct().Order(Units.CodePointComparer.Instance)
             .Select(itemType => extreme with { OrderName = $"neighborhood:{itemType}" });
-        return [.. greedy, .. neighborhoods, extreme with { OrderName = "best:beam" }];
+        return [.. greedy, .. neighborhoods, extreme with { OrderName = "best:beam" }, .. added];
     }
 
     private PortfolioRun SolveSequential(ImmutableArray<ItemInstance> items, ImmutableArray<Container> containers,
         PackingConfig config, Deadline deadline, List<Start> starts, EffortBudget? effortBudget,
-        ImmutableArray<PackedContainer> preloaded)
+        ImmutableArray<PackedContainer> preloaded, ImmutableArray<long>? objectiveBound, Start? cutBlocks)
     {
         var results = new List<RawSolution>();
+        var onlyBlocksLeft = false;
         var completed = new Dictionary<string, Start>(StringComparer.Ordinal);
         var records = starts.Select(start => new StartRecord($"{start.Solver.Name}:{start.OrderName}", false, false, false))
             .ToList();
@@ -284,6 +307,10 @@ public sealed class SolverOrchestrator(
                 break;
             }
             var start = starts[position];
+            if (onlyBlocksLeft && !IsAddedBlockStart(start.Solver))
+            {
+                continue;
+            }
             if (start.OrderName.StartsWith("neighborhood:", StringComparison.Ordinal)
                 || start.OrderName.EndsWith(":beam", StringComparison.Ordinal))
             {
@@ -296,7 +323,7 @@ public sealed class SolverOrchestrator(
             var stats = new SearchStats();
             var budget = StartBudget(deadline, effortBudget, stats, weightsLeft[position],
                 RunsUnsliced(start.Solver) ? weightsLeft[position] : weights[position]);
-            var startConfig = StartConfig(start.OrderName, config);
+            var startConfig = StartConfig(start, config);
             var outcome = AcrossContainers(start.Solver, start.Order, containers, startConfig, stats, budget, preloaded);
             var (wallReached, effortReached) = LimitsReached(outcome.Reached, budget.EffortStopped, budget.RemainingNs);
             var unpacked = EffortLimited(outcome.Unpacked, effortReached);
@@ -305,14 +332,61 @@ public sealed class SolverOrchestrator(
                 outcome.Exhaustive));
             completed[startId] = start;
             records[position] = new StartRecord(startId, true, !outcome.Reached, outcome.Reached);
-            // A single type's lattice is the densest possible packing once it holds everything,
-            // but only when every container actually went through the lattice arithmetic.
+            // A complete lattice ends the search where it attains the request's bound, and elsewhere
+            // leaves the added block start alone to run: it can fill the strip a lattice leaves and
+            // it is bounded, where a per-item search spends what is left of the deadline. Only for
+            // containers that went through the lattice arithmetic: a delegated answer is an ordinary
+            // search answer whose completion depends on the budget.
             if (outcome.DominantLattice && unpacked.IsEmpty)
             {
-                break;
+                if (LatticeSettles(results[^1], config, objectiveBound))
+                {
+                    break;
+                }
+                onlyBlocksLeft = true;
+                // A restart budget cut the block start; the starts before it no longer run, so it
+                // takes the last slot. A budget of one has no slot left.
+                if (cutBlocks is not null && starts.Count > 1)
+                {
+                    starts[^1] = cutBlocks;
+                    records[^1] = new StartRecord($"{cutBlocks.Solver.Name}:{cutBlocks.OrderName}", false, false, false);
+                }
             }
         }
-        return FinishPortfolio(items, containers, deadline, results, records, preloaded);
+        return FinishPortfolio(items, containers, config, deadline, results, records, preloaded);
+    }
+
+    /// <summary>
+    /// Whether a start is the block start the portfolio adds, which carries its own node bound,
+    /// rather than one the profile or the caller named. O(1).
+    /// </summary>
+    private static bool IsAddedBlockStart(ISingleContainerSolver solver) =>
+        solver is HomogeneousBlockSolver { NodeLimit: not null };
+
+    /// <summary>
+    /// Whether the search ends at a complete lattice answer. It does where the score attains the
+    /// request's lower bound on every position that decides what is shipped and what it costs; the
+    /// geometric tie-breaks after them, unused volume and stack height, are not asked, since no
+    /// search runs for those alone. Without a bound nothing is proven. It also ends where the block
+    /// start would scan past <see cref="BlockStartScanLimit"/>, which settles the time and not the
+    /// question. O(n + c), the cost of scoring the answer.
+    /// </summary>
+    internal static bool LatticeSettles(RawSolution solution, PackingConfig config,
+        ImmutableArray<long>? objectiveBound)
+    {
+        var placed = solution.Containers.Sum(container => container.PlacementCount);
+        if (placed * solution.Containers.Length > BlockStartScanLimit)
+        {
+            return true;
+        }
+        if (objectiveBound is not { } bound)
+        {
+            return false;
+        }
+        var score = ObjectiveScorers.Resolve(config.Objective, config)
+            .ScoreContainers(solution.Containers, solution.Unpacked);
+        return Enumerable.Range(0, bound.Length).All(position =>
+            ObjectiveBounds.IsGeometricTieBreak(config.Objective, position) || score.Keys[position] <= bound[position]);
     }
 
     /// <summary>Whether a start runs on all the time left rather than its share of it. The block solver's lattice is cheap in counted work and is often the whole answer, so it runs on all the time left rather than its share of it, and the starts after it share what it leaves. Under an effort budget every start already gets all that is left. O(1).</summary>
@@ -368,8 +442,14 @@ public sealed class SolverOrchestrator(
                 : item)]
             : unpacked;
 
-    private static PackingConfig StartConfig(string orderName, PackingConfig config)
+    private static PackingConfig StartConfig(Start start, PackingConfig config)
     {
+        if (config.Profile == SolverProfile.Quality && IsAddedBlockStart(start.Solver))
+        {
+            // One plan, as balanced runs it by default: this start is there to be cheap.
+            return config.WithSearchWidths(config.MaxCandidatesPerItem, 1, 1);
+        }
+        var orderName = start.OrderName;
         var beam = orderName.EndsWith(":beam", StringComparison.Ordinal);
         var late = orderName.Contains(":late_", StringComparison.Ordinal);
         if (!beam && (orderName.EndsWith(":greedy", StringComparison.Ordinal) || late))
@@ -419,7 +499,8 @@ public sealed class SolverOrchestrator(
     private static SortKey Key(ScoreVector score) => SortKey.Of([.. score.Keys.Select(key => (object)key)]);
 
     private PortfolioRun FinishPortfolio(ImmutableArray<ItemInstance> items, ImmutableArray<Container> containers,
-        Deadline deadline, List<RawSolution> results, List<StartRecord> records, ImmutableArray<PackedContainer> preloaded)
+        PackingConfig config, Deadline deadline, List<RawSolution> results, List<StartRecord> records,
+        ImmutableArray<PackedContainer> preloaded)
     {
         var globalDeadline = deadline.Expired;
         var finished = records.Select(record => record with { GlobalDeadlineReached = globalDeadline }).ToList();
@@ -427,15 +508,16 @@ public sealed class SolverOrchestrator(
         {
             const string fallbackId = "portfolio:fallback";
             results.Add(new RawSolution(fallbackId, preloaded,
-                [.. items.Select(item => UnpackedFor(item, containers, true))], new SearchStats(), true));
+                [.. items.Select(item => UnpackedFor(item, containers, config, true))], new SearchStats(), true));
             finished.Add(new StartRecord(fallbackId, true, true, false, GlobalDeadlineReached: globalDeadline));
         }
         return new PortfolioRun([.. results], [.. finished]);
     }
 
-    private UnpackedItem UnpackedFor(ItemInstance instance, IReadOnlyList<Container> containers, bool reached)
+    private UnpackedItem UnpackedFor(ItemInstance instance, IReadOnlyList<Container> containers, PackingConfig config,
+        bool reached)
     {
-        var (reason, details) = UnpackedReason(instance, containers, reached);
+        var (reason, details) = UnpackedReason(instance, containers, config, reached);
         return new UnpackedItem(instance, reason, details);
     }
 
@@ -444,10 +526,11 @@ public sealed class SolverOrchestrator(
     /// first, then a registered constraint's own proof, then the search-dependent reasons.
     /// </summary>
     private (string Reason, ImmutableArray<string> Details) UnpackedReason(ItemInstance instance,
-        IReadOnlyList<Container> containers, bool reached)
+        IReadOnlyList<Container> containers, PackingConfig config, bool reached)
     {
+        // A rotation is the obstacle only if the envelope every solver places fits in another one.
         bool FitsWith(IEnumerable<Rotation> rotations) => containers.Any(container =>
-            instance.Dimensions.UniqueRotations(rotations).Any(pair => FitsAlone(container, pair.Dimensions)));
+            instance.Dimensions.UniqueRotations(rotations).Any(pair => FitsAlone(container, pair.Dimensions.Expand(config.Clearance))));
         var proof = customConstraints.OfType<IProvenRejection>()
             .Select(constraint => constraint.ProvesUnplaceable(instance, containers))
             .FirstOrDefault(found => found is not null);
@@ -714,14 +797,15 @@ public sealed class SolverOrchestrator(
         {
             return plan;
         }
-        if (plan.Reached || deadline.Expired || !ProjectedCostCanBeat(plan.Packed, containers))
+        if (plan.Reached || !ProjectedCostCanBeat(plan.Packed, containers))
         {
             return plan;
         }
         var projected = GreedyPlan(solver, items, containers, config, stats, deadline, opened, projectedCost: true);
+        // A plan a limit stopped is not comparable, and a larger budget could make it the cheaper one.
         if (projected.Reached)
         {
-            return plan;
+            return plan with { Exhaustive = false, Reached = true };
         }
         var first = ScorePlan(plan.Packed, [.. plan.Unpacked.Select(unpacked => unpacked.Instance)], config);
         var second = ScorePlan(projected.Packed, [.. projected.Unpacked.Select(unpacked => unpacked.Instance)], config);
@@ -873,7 +957,7 @@ public sealed class SolverOrchestrator(
         var diagnostic = new SupportDiagnostic(packed);
         foreach (var instance in remaining)
         {
-            var (reason, details) = UnpackedReason(instance, containers, reached);
+            var (reason, details) = UnpackedReason(instance, containers, config, reached);
             if (reason == "no_feasible_placement" && SupportIsTheBlocker(instance, diagnostic, config))
             {
                 reason = "insufficient_support";

@@ -105,7 +105,7 @@ internal static class RequestRules
             var group = Json.Get(raw, "group");
             if (group is not JsonNull)
             {
-                expected.Set(group, (expected.TryGet(group, out var sum) ? sum : 0) + Json.Int(Json.Field(raw, "quantity", new JsonInteger(1)), "quantity"));
+                expected.Set(group, (expected.TryGet(group, out var sum) ? sum : 0) + Json.Int(Json.WholeField(raw, "quantity", new JsonInteger(1), "item"), "quantity"));
             }
         }
         foreach (var group in Json.Sorted(located.Keys))

@@ -329,4 +329,31 @@ public sealed class OutcomesTests
         }
         Assert.Equal("e0,e1,e2", string.Join(",", ledger.EventsForDecision("d1").Select(e => e.EventId)));
     }
+
+    private static OutcomeEvent Chosen(JsonValue score) => new("e1", "d1", OutcomeEventType.AlternativeChosen,
+        new Dictionary<string, JsonValue>(StringComparer.Ordinal) { ["objective_score"] = score }, 0);
+
+    /// <summary>A NaN equals nothing, so a redelivery of the event could never match the recorded one.</summary>
+    [Fact]
+    public void ANanIsRefusedAtAnyDepth()
+    {
+        JsonValue nan = new JsonFloat(double.NaN);
+        foreach (var score in (JsonValue[])[nan, new JsonArray([new JsonInteger(1), nan]),
+                     new JsonObject([new("a", new JsonArray([nan]))])])
+        {
+            Assert.Equal("payload field 'objective_score' is not a number",
+                Assert.Throws<ArgumentException>(() => Chosen(score)).Message);
+        }
+        var infinity = new JsonFloat(double.PositiveInfinity);
+        Assert.Equal(infinity, Chosen(infinity).Payload["objective_score"]);
+    }
+
+    [Fact]
+    public void AWholeFloatNestedInAPayloadIsAdmittedAsTheIntegerItIs()
+    {
+        var score = (JsonArray)Chosen(new JsonArray([new JsonFloat(1.0), new JsonObject([new("deep", new JsonFloat(-0.0))])]))
+            .Payload["objective_score"];
+        Assert.Equal(new JsonInteger(1), score.Items[0]);
+        Assert.Equal(new JsonInteger(0), ((JsonObject)score.Items[1]).Require("deep"));
+    }
 }

@@ -263,17 +263,14 @@ public static class ArtifactExports
     /// exporters refuse it, rather than escaping as a cast or lookup failure.
     /// </summary>
     private static JsonValue Get(JsonValue fields, string key) =>
-        Object(fields, key).Get(key) ?? throw Malformed($"has no {key}");
+        (fields as JsonObject)?.Get(key) ?? throw Malformed($"has no {key} where the format requires one");
 
     /// <summary><c>document.get(key)</c>: absent is null.</summary>
-    private static JsonValue? Optional(JsonValue fields, string key) => Object(fields, key).Get(key);
+    private static JsonValue? Optional(JsonValue fields, string key) => (fields as JsonObject)?.Get(key);
 
     private static ImmutableArray<JsonValue> Items(JsonValue fields, string key) =>
-        Get(fields, key) is JsonArray array ? array.Items : throw Malformed($"has a {key} that is not a list");
-
-    private static JsonObject Object(JsonValue fields, string key) =>
-        fields as JsonObject ?? throw Malformed($"has a {PythonCoercion.TypeName(fields)} where an object with {key} belongs");
+        Get(fields, key) is JsonArray array ? array.Items : throw Malformed("has an object where the format requires a list");
 
     private static OperationalArtifactException Malformed(string problem) =>
-        new("unknown_format", $"not a {OperationalArtifact.Format} document: it {problem}");
+        new("unknown_format", $"the document {problem}");
 }

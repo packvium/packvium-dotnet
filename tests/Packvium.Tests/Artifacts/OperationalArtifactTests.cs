@@ -42,7 +42,7 @@ public sealed partial class OperationalArtifactTests
         <tr><td>Replay</td><td>exact</td></tr>
         <tr><td>Solver</td><td>balanced / extreme_point / seed 3</td></tr>
         <tr><td>Catalogs</td><td>&mdash;</td></tr>
-        <tr><td>Packvium</td><td>1.14.0</td></tr>
+        <tr><td>Packvium</td><td>1.14.1</td></tr>
         </table>
         <section class="container">
         <h2>Container 1: crate</h2>
@@ -189,7 +189,7 @@ public sealed partial class OperationalArtifactTests
     {
         var artifact = Build();
         Assert.Equal(OperationalArtifact.Format, ((JsonString)artifact.Require("format")).Value);
-        Assert.Equal("1.14.0", ((JsonString)artifact.Require("suite_version")).Value);
+        Assert.Equal("1.14.1", ((JsonString)artifact.Require("suite_version")).Value);
         var provenance = (JsonObject)artifact.Require("provenance");
         Assert.Same(Request, provenance.Require("request"));
         var solver = (JsonObject)provenance.Require("solver");
@@ -321,5 +321,27 @@ public sealed partial class OperationalArtifactTests
             directory = directory.Parent;
         }
         return directory?.FullName ?? throw new DirectoryNotFoundException("Packvium.slnx not found above the test binary");
+    }
+
+    [Theory]
+    [InlineData("work_order")]
+    [InlineData("provenance")]
+    public void ADocumentMissingAMemberItsFormatRequiresIsRefusedByName(string member)
+    {
+        var artifact = new JsonObject(Build().Members.Where(entry => entry.Key != member));
+        var error = Assert.Throws<OperationalArtifactException>(() => ArtifactExports.WorkOrderHtml(artifact));
+        Assert.Equal("unknown_format", error.Code);
+        Assert.Contains($"the document has no {member} where the format requires one", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnObjectWhereTheFormatRequiresAListIsRefused()
+    {
+        var artifact = Build();
+        var workOrder = (JsonObject)artifact.Require("work_order");
+        var error = Assert.Throws<OperationalArtifactException>(() => ArtifactExports.Csv(
+            artifact.With("work_order", workOrder.With("containers", new JsonObject([])))));
+        Assert.Equal("unknown_format", error.Code);
+        Assert.Contains("the document has an object where the format requires a list", error.Message, StringComparison.Ordinal);
     }
 }

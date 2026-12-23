@@ -47,4 +47,30 @@ public sealed class PolicyRuleValidationTests
     /// <summary>The result packs the request without its policy, so the policy is what the result is checked against.</summary>
     private static string[] Issues(JsonObject request) =>
         [.. ResultValidation.Validate(request, JsonApi.PackFromJson(Request)).Select(issue => issue.ToString())];
+
+    [Fact]
+    public void APolicyCitationNamesTheWholeRuleAndVersion()
+    {
+        var request = (JsonObject)JsonReader.Parse("""
+            {"configuration": {"time_limit_ms": 60000},
+             "items": [{"id": "vaccine", "tags": ["cold"], "dimensions": {"length": "10", "width": "10", "height": "10"}}],
+             "containers": [{"id": "box", "inner_dimensions": {"length": "10", "width": "10", "height": "10"}}],
+             "policy": {"as_of": 10, "rules": [{"id": "cold", "version": 1, "effective_at": 0, "priority": 1,
+                        "require_container_tag": {"item_tag": "cold", "container_tag": "fridge"}}]}}
+            """);
+        var result = (JsonObject)JsonApi.PackFromJson(request);
+        var unpacked = (JsonObject)((JsonArray)result.Require("unpacked_items")).Items[0];
+        string[] Cited(string detail) =>
+            [.. ResultValidation.Validate(request, result.With("unpacked_items",
+                    new JsonArray([unpacked.With("details", new JsonArray([new JsonString(detail)]))])))
+                .Select(issue => issue.ToString())];
+
+        Assert.Empty(ResultValidation.Validate(request, result));
+        Assert.Empty(Cited("cold@1"));
+        foreach (var other in (string[])["not-cold@1: x", "cold@12: x"])
+        {
+            Assert.Equal([$"invalid_proven_reason: vaccine#1: cites '{other}', which names no rule that actually blocks it"],
+                Cited(other));
+        }
+    }
 }

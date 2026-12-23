@@ -75,4 +75,26 @@ public sealed class Release113BehaviourTests
     public void AFloatPastTheCeilingOrWithAFractionIsRefused(string weight) =>
         Assert.Equal("request.actual_weight_g: expected an exact integer",
             Assert.Throws<CommerceInputException>(() => Quote("5000", weight, "12000000")).Message);
+
+    /// <summary>An answer would let <c>not_in 5</c> allow everything; a rule nobody reaches changes nothing.</summary>
+    [Theory]
+    [InlineData("in", "5")]
+    [InlineData("in", "true")]
+    [InlineData("not_in", "5")]
+    [InlineData("not_in", "true")]
+    public void MembershipInAValueThatHoldsNothingIsRefusedOnceReached(string @operator, string value)
+    {
+        var document = JsonReader.Parse($$"""
+            {"policy_rules": [{"rule_id": "r", "versions": [{"scope": "hazmat", "action": "reject", "priority": 1,
+              "effective_at": 0, "reason": "x",
+              "predicates": [{"scope": "hazmat", "field": "f", "operator": "{{@operator}}", "value": {{value}}}]}]}]}
+            """);
+        JsonObject Decide(string context) => CommerceApi.EvaluatePolicy(document, JsonReader.Parse($$"""
+            {"scope": "hazmat", "context": {{context}}, "as_of": 0}
+            """));
+
+        Assert.Equal("document.policy_rules: an in/not_in predicate needs a list, object or string value",
+            Assert.Throws<CommerceInputException>(() => Decide("""{"f": 1}""")).Message);
+        Assert.Equal(new JsonString("ok"), Decide("{}").Require("status"));
+    }
 }

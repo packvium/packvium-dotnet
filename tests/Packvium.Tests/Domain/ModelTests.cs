@@ -1,3 +1,5 @@
+using Packvium.Validation;
+using Packvium.Serialization;
 using System;
 using System.Collections.Immutable;
 using System.Linq;
@@ -111,4 +113,40 @@ public sealed class ModelTests
     public void RefusesADoorOutsideTheSixFaces() =>
         Assert.Equal("unknown movement direction 'up'; expected one of ('+x', '-x', '+y', '-y', '+z', '-z')",
             Assert.Throws<InvalidDirectionException>(() => new Container("c", Cube, accessDirections: ["up"])).Message);
+
+    /// <summary>The item fits bare in a rotation it may not take, and in none once the clearance is around it.</summary>
+    [Fact]
+    public void AnItemTooLargeOnlyWithItsClearanceIsNotBlamedOnItsRotations()
+    {
+        var request = JsonReader.Parse("""
+            {"units": {"length": "mm"}, "configuration": {"time_limit_ms": 60000, "clearance": "25.4"},
+             "items": [{"id": "i0", "allowed_rotations": ["WHL"],
+                        "dimensions": {"length": "330.2", "width": "203.2", "height": "177.8"}}],
+             "containers": [{"id": "box0", "inner_dimensions": {"length": "228.6", "width": "355.6", "height": "304.8"}}]}
+            """);
+        var result = JsonApi.PackFromJson(request);
+        var unpacked = (JsonObject)Assert.Single(((JsonArray)((JsonObject)result).Require("unpacked_items")).Items);
+        Assert.Equal(new JsonString("no_compatible_container_dimensions"), unpacked.Require("reason"));
+        Assert.Empty(ResultValidation.Validate(request, result));
+    }
+
+    /// <summary>
+    /// Turned on its side the tray is no taller than its nesting height, or less than twice as
+    /// short, so nothing can sink into it there and a lattice column is a plain stack.
+    /// </summary>
+    [Theory]
+    [InlineData("25")]
+    [InlineData("30")]
+    [InlineData("50")]
+    public void AnItemTurnedShorterThanItsNestingHeightStacksPlainly(string side)
+    {
+        var request = JsonReader.Parse("""
+            {"configuration": {"time_limit_ms": 60000},
+             "items": [{"id": "tray", "quantity": 20, "nesting_height": "50",
+                        "dimensions": {"length": "SIDE", "width": "100", "height": "100"}}],
+             "containers": [{"id": "box", "quantity": 1,
+                             "inner_dimensions": {"length": "100", "width": "100", "height": "200"}}]}
+            """.Replace("SIDE", side));
+        Assert.Empty(ResultValidation.Validate(request, JsonApi.PackFromJson(request)));
+    }
 }

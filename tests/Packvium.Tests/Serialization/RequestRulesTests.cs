@@ -402,4 +402,45 @@ public sealed class RequestRulesTests
             [new Item("cube", Dimensions.Mm("100", "100", "100"))],
             [new Container("box", Dimensions.Mm("2000", "2000", "2000"), quantity: 1)]);
     }
+
+    [Theory]
+    [InlineData("""{"position": "10"}""", "wrong_type", "", "must be a list")]
+    [InlineData("""[{"position": "10"}]""", "invalid_value", "", "must list exactly the front and the rear axle")]
+    [InlineData("""[{"position": "10"}, 20]""", "wrong_type", "/1", "must be an object")]
+    [InlineData("""[{}, {"position": "20"}]""", "missing_field", "/0/position", "is required")]
+    [InlineData("""[{"position": "10"}, {"position": [20]}]""", "wrong_type", "/1/position", "must be a measure")]
+    [InlineData("""[{"position": "10", "max_load": "-1"}, {"position": "20"}]""", "negative_measure", "/0/max_load", "cannot be negative")]
+    [InlineData("""[{"position": "10"}, {"position": "10"}]""", "invalid_value", "",
+        "must place the front axle nearer the origin than the rear axle")]
+    [InlineData("""[{"position": "10"}, {"position": "201"}]""", "invalid_value", "", "must lie within inner_dimensions length")]
+    public void MalformedAxlesAreRefusedAtTheirPointer(string axles, string reason, string field, string detail)
+    {
+        var request = JsonReader.Parse("""
+            {"items": [{"id": "cube", "dimensions": {"length": "10", "width": "10", "height": "10"}}],
+             "containers": [{"id": "box", "inner_dimensions": {"length": "200", "width": "100", "height": "100"}, "axles": AXLES}]}
+            """.Replace("AXLES", axles));
+        var error = Assert.Throws<InvalidRequestException>(() => JsonApi.PackFromJson(request));
+        Assert.Equal((reason, "/containers/0/axles" + field, detail), (error.Reason, error.Field, error.Detail));
+    }
+
+    private static JsonValue WithCatalogVersion(string version) => JsonReader.Parse("""
+        {"items": [{"id": "cube", "dimensions": {"length": "10", "width": "10", "height": "10"}}],
+         "containers": [{"id": "box", "inner_dimensions": {"length": "20", "width": "20", "height": "20"}}],
+         "catalog_versions_used": [{"catalog_id": "c", "version": VERSION, "effective_at": 0, "resolved_at": 0}]}
+        """.Replace("VERSION", version));
+
+    [Theory]
+    [InlineData("2.0", 2L)]
+    [InlineData("9223372036854775807", long.MaxValue)]
+    public void ACatalogVersionIsAnIntegerByValue(string version, long echoed)
+    {
+        var result = (JsonObject)JsonApi.PackFromJson(WithCatalogVersion(version));
+        var reference = (JsonObject)((JsonArray)result.Require("catalog_versions_used")).Items[0];
+        Assert.Equal(new JsonInteger(echoed), reference.Require("version"));
+    }
+
+    [Fact]
+    public void ACatalogVersionNotEveryEngineHoldsIsRefused() =>
+        Assert.Contains("catalog_versions_used[0].version must be <= 9223372036854775807",
+            Assert.ThrowsAny<ArgumentException>(() => JsonApi.PackFromJson(WithCatalogVersion("9223372036854775808"))).Message);
 }

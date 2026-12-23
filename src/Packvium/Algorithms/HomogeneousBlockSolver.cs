@@ -129,10 +129,10 @@ public sealed class HomogeneousBlockSolver(IReadOnlyList<IPlacementConstraint>? 
             return false;
         }
         // Block-on-block contacts would need a second implementation of the stacking-group rule;
-        // the general solver already walks every edge.
-        return items.All(instance =>
+        // the general solver already walks every edge. A quantity's instances share one Item, so
+        // each is asked once.
+        return items.Select(instance => instance.Item).Distinct<Item>(ReferenceEqualityComparer.Instance).All(item =>
         {
-            var item = instance.Item;
             return item.ShapeType == ShapeType.RigidCuboid && item.Group is null && item.Tags.Count == 0 && item.IncompatibleTags.Count == 0
                    && item.EligibleContainerTags.Count == 0 && item.Stackable && !item.MustBeOnFloor
                    && item.MaxTopLoad is null && item.MaxStackedItems is null && item.MinimumSupportRatio == 0

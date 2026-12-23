@@ -179,17 +179,25 @@ internal static class PolicyCitation
             return;
         }
         var details = Json.Get(unpacked, "details");
-        var cited = Json.Truthy(details)
-            ? string.Join(' ', Json.Items(details, "details").Select(detail => Json.Text(detail, "details")))
-            : string.Empty;
-        foreach (var rule in blocking)
+        List<string> cited = Json.Truthy(details)
+            ? [.. Json.Items(details, "details").Select(detail => Json.Text(detail, "details"))]
+            : [];
+        if (cited.Any(detail => blocking.Any(rule => Cites(detail, rule))))
         {
-            if (cited.Contains($"{PyFormat.Str(Json.At(rule, "id"))}@{PyFormat.Str(Json.At(rule, "version"))}", System.StringComparison.Ordinal))
-            {
-                return;
-            }
+            return;
         }
-        issues.Add(Issues.Of("invalid_proven_reason", $"{itemId}: cites {PyFormat.StringRepr(cited)}, which names no rule that actually blocks it"));
+        issues.Add(Issues.Of("invalid_proven_reason",
+            $"{itemId}: cites {PyFormat.StringRepr(string.Join(' ', cited))}, which names no rule that actually blocks it"));
+    }
+
+    /// <summary>
+    /// Whether a <c>policy_rule</c> detail names this rule. The engines write <c>&lt;id&gt;@&lt;version&gt;: &lt;why&gt;</c>,
+    /// and only the whole citation counts: <c>not-cold@1</c> and <c>cold@12</c> do not name <c>cold@1</c>.
+    /// </summary>
+    private static bool Cites(string detail, JsonValue rule)
+    {
+        var citation = $"{PyFormat.Str(Json.At(rule, "id"))}@{PyFormat.Str(Json.At(rule, "version"))}";
+        return detail == citation || detail.StartsWith(citation + ":", System.StringComparison.Ordinal);
     }
 
     /// <summary>The rule names one of the item's tags and no container carries the tag it requires.</summary>

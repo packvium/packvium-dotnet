@@ -133,10 +133,11 @@ public sealed record OutcomeEvent
             throw new ArgumentException("an event cannot supersede itself");
         }
         OutcomeEventTypes.ValidatePayload(eventType, payload.Keys);
+        RefuseNan(payload);
         EventId = eventId;
         DecisionId = decisionId;
         EventType = eventType;
-        Payload = payload.ToImmutableSortedDictionary(pair => pair.Key, Admitted, CodePointComparer.Instance);
+        Payload = payload.ToImmutableSortedDictionary(pair => pair.Key, pair => Admitted(pair.Value), CodePointComparer.Instance);
         RecordedAt = recordedAt;
         Supersedes = supersedes;
     }
@@ -161,10 +162,33 @@ public sealed record OutcomeEvent
     /// equal (<see cref="Equals(OutcomeEvent?)"/>): nothing is rounded, clamped or refused for its size
     /// (the owner's decision of 2026-12-19).
     /// </summary>
-    private static JsonValue Admitted(KeyValuePair<string, JsonValue> field) =>
-        field.Value is JsonFloat { Value: var number } && JsonValues.BeyondExactRange(number)
-            ? field.Value
-            : JsonValues.WholeNumber(field.Value) is { } whole ? new JsonInteger(whole) : field.Value;
+    private static JsonValue Admitted(JsonValue value) => value switch
+    {
+        JsonArray list => new JsonArray([.. list.Items.Select(Admitted)]),
+        JsonObject map => new JsonObject(map.Members.Select(member => new KeyValuePair<string, JsonValue>(member.Key, Admitted(member.Value)))),
+        JsonFloat { Value: var number } when JsonValues.BeyondExactRange(number) => value,
+        _ => JsonValues.WholeNumber(value) is { } whole ? new JsonInteger(whole) : value,
+    };
+
+    /// <summary>A NaN equals nothing, itself included, so no redelivery of the event could ever match. O(payload).</summary>
+    private static void RefuseNan(IReadOnlyDictionary<string, JsonValue> payload)
+    {
+        foreach (var (name, value) in payload.OrderBy(field => field.Key, CodePointComparer.Instance))
+        {
+            if (HoldsNan(value))
+            {
+                throw new ArgumentException($"payload field {PythonText.Repr(name)} is not a number");
+            }
+        }
+    }
+
+    private static bool HoldsNan(JsonValue value) => value switch
+    {
+        JsonFloat number => double.IsNaN(number.Value),
+        JsonArray list => list.Items.Any(HoldsNan),
+        JsonObject map => map.Members.Any(member => HoldsNan(member.Value)),
+        _ => false,
+    };
 
     /// <summary>When the fact was recorded; a holdout split is made of these.</summary>
     public long RecordedAt { get; }

@@ -73,7 +73,8 @@ public sealed class Packer(PackingConfig? config = null, ExtensionRegistry? exte
         var deadline = new Deadline(config.TimeLimitMs, clock: clock);
         var orchestrator = new SolverOrchestrator(extensions.PlacementConstraints, extensions.ItemOrderStrategies,
             extensions.Solvers, extensions.ContainerSelector);
-        var portfolio = orchestrator.Solve(fixedLoad.Free, request.Containers, config, deadline, fixedLoad.Containers);
+        var portfolio = orchestrator.Solve(fixedLoad.Free, request.Containers, config, deadline, fixedLoad.Containers,
+            objectiveBound);
         var scorer = solutionScorer ?? ObjectiveScorers.Resolve(config.Objective, config);
         var requestOrder = RequestOrder(request.Items);
         var ranked = portfolio.Solutions

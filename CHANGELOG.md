@@ -4,6 +4,17 @@ What changed in `Packvium` on NuGet, release by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.1]
+
+Answers every request the way Packvium 1.14.1 does in the other languages. No API change.
+
+- **Fixed:** loads of one item type use fewer or cheaper boxes where a regular lattice leaves
+  room.
+- **Fixed:** an item turned no taller than its `nesting_height` no longer crashes the solver.
+- **Fixed:** a `lowest_cost` plan cut by a limit is reported as cut.
+- **The result validator also reports** `gross_weight_mismatch` and `duplicate_container_id`, and
+  axles that are not one front and one rear axle inside the container are refused.
+
 ## [1.14.0]
 
 Answers every request the way Packvium 1.14.0 does in the other languages, checked against the

@@ -323,6 +323,34 @@ public static class RequestRules
         Optional(container, "made_to_measure", where, (value, field) => MadeToMeasureRules(container, value, field, where, unit));
         Optional(container, "pallet_overhang_limit", where,
             (value, field) => PalletOverhangLimit(container, value, field, unit));
+        // Last of the container fields, so an existing error always wins.
+        Optional(container, "axles", where, (value, field) => Axles(value, field, unit, Ticks(container.Require("inner_dimensions"), unit)[0]));
+    }
+
+    /// <summary>The front and the rear axle, in that order, on the container's own length. O(1).</summary>
+    private static void Axles(JsonValue raw, string field, string unit, long length)
+    {
+        var axles = RequireList(raw, field);
+        if (axles.Items.Length != 2)
+        {
+            throw new InvalidRequestException("invalid_value", field, "must list exactly the front and the rear axle");
+        }
+        Span<long> positions = stackalloc long[2];
+        for (var index = 0; index < positions.Length; index++)
+        {
+            var at = field + JsonPointer.Of(index);
+            var axle = RequireObject(axles.Items[index], at);
+            positions[index] = Measure(Required(axle, "position", at), new Field(at, "position"), Kind.Length, unit);
+            OptionalMeasure(axle, "max_load", at, Kind.Weight, "g");
+        }
+        if (positions[0] >= positions[1])
+        {
+            throw new InvalidRequestException("invalid_value", field, "must place the front axle nearer the origin than the rear axle");
+        }
+        if (positions[1] > length)
+        {
+            throw new InvalidRequestException("invalid_value", field, "must lie within inner_dimensions length");
+        }
     }
 
     /// <summary>Both axes, each a non-negative length, and a solving frame inside the admission ceiling. O(1).</summary>

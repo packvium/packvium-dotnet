@@ -432,4 +432,59 @@ public sealed class ResultValidationTests
             var placements = ((JsonArray)container.Require("placements")).Items;
             return container.With("placements", new JsonArray(placements.SetItem(index, change((JsonObject)placements[index]))));
         });
+
+    private const string TwoCubes = """
+        {"configuration": {"time_limit_ms": 60000},
+         "items": [{"id": "cube", "quantity": 2, "weight": "1000 g", "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+         "containers": [{"id": "box", "tare_weight": "300 g", "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]}
+        """;
+
+    private static string[] IssuesWithContainer(int index, Func<JsonObject, JsonObject> edit)
+    {
+        var request = Parse(TwoCubes);
+        var result = (JsonObject)JsonApi.PackFromJson(request);
+        var containers = ((JsonArray)result.Require("containers")).Items;
+        var edited = containers.SetItem(index, edit((JsonObject)containers[index]));
+        return [.. ResultValidation.Validate(request, result.With("containers", new JsonArray(edited))).Select(issue => issue.ToString())];
+    }
+
+    [Fact]
+    public void AReportedGrossWeightIsTheTarePlusThePayload()
+    {
+        Assert.Empty(IssuesWithContainer(0, box => box));
+        Assert.Empty(IssuesWithContainer(0, box => box.With("gross_weight", JsonNull.Instance)));
+        Assert.Equal(["gross_weight_mismatch: box#1: reported 1, computed 10400000000"],
+            IssuesWithContainer(0, box => box.With("gross_weight", Parse("""{"ticks": 1}"""))));
+        Assert.Equal(["gross_weight_mismatch: box#1: reported None, computed 10400000000"],
+            IssuesWithContainer(0, box => box.With("gross_weight", Parse("{}"))));
+        foreach (var wrongType in (string[])["\"x\"", "1", "[]"])
+        {
+            Assert.ThrowsAny<Exception>(() => IssuesWithContainer(0, box => box.With("gross_weight", Parse(wrongType))));
+        }
+    }
+
+    [Fact]
+    public void TwoContainersSharingAnIdAreReportedOncePerRepeat() =>
+        Assert.Equal(["duplicate_container_id: box#1",
+                "placement_id_mismatch: cube#2 in box#1: reported [\"box#2\",0,0,0,\"cube\",\"LWH\"], expected [\"box#1\",0,0,0,\"cube\",\"LWH\"]"],
+            IssuesWithContainer(1, box => box.With("id", new JsonString("box#1"))));
+
+    /// <summary>An integer request field is judged by value, as every engine admits it.</summary>
+    [Fact]
+    public void AWholeFloatInTheRequestIsThatInteger()
+    {
+        var result = JsonApi.PackFromJson(Parse(TwoCubes));
+        var written = TwoCubes
+            .Replace("\"quantity\": 2", "\"quantity\": 2.0, \"stop_index\": 1.0, \"value\": 3.0, \"max_stacked_items\": 2.0")
+            .Replace("\"tare_weight\"", "\"quantity\": 5.0, \"max_items\": 1.0, \"cost_minor\": 0.0, \"tare_weight\"")
+            .Replace("\"time_limit_ms\"", "\"max_containers\": 2.0, \"time_limit_ms\"");
+        Assert.Equal(ResultValidation.Validate(Parse(written.Replace(".0", "")), result),
+            ResultValidation.Validate(Parse(written), result));
+        foreach (var wrong in (string[])["2.5", "\"2\"", "true"])
+        {
+            var refused = Parse(TwoCubes.Replace("\"quantity\": 2", "\"quantity\": " + wrong));
+            var error = Assert.ThrowsAny<Exception>(() => ResultValidation.Validate(refused, result));
+            Assert.Contains("items[0].quantity must be an integer", error.Message);
+        }
+    }
 }
