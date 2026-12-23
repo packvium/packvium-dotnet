@@ -442,14 +442,22 @@ public static class RequestReader
                 throw new ArgumentException(
                     $"catalog_versions_used contains ambiguous duplicate '{catalogId.Value}'");
             }
+            var admitted = reference;
             foreach (var (field, minimum) in (ReadOnlySpan<(string, int)>)[("version", 1), ("effective_at", 0), ("resolved_at", 0)])
             {
-                if (reference.Require(field) is not JsonInteger value || value.Value < minimum)
+                var given = reference.Require(field);
+                var number = JsonValues.WholeNumber(given) ?? (given as JsonInteger)?.Value;
+                if (number is not { } value || value < minimum)
                 {
                     throw new ArgumentException($"catalog_versions_used[{index}].{field} must be >= {minimum}");
                 }
+                if (value > long.MaxValue)
+                {
+                    throw new ArgumentException($"catalog_versions_used[{index}].{field} must be <= {long.MaxValue}");
+                }
+                admitted = admitted.With(field, new JsonInteger(value));
             }
-            references.Add(reference);
+            references.Add(admitted);
         }
         return references.ToImmutable();
     }

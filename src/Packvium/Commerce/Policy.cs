@@ -115,15 +115,15 @@ public static class PythonValues
 
     /// <summary>
     /// <c>needle in haystack</c> as a policy reads it: only text can be in text or be an object's key,
-    /// anything else is simply not a member; a haystack that is no collection raises Python's <c>TypeError</c>.
+    /// anything else is simply not a member. A haystack that is no collection is refused, and only once
+    /// the rule is reached: an answer here would let <c>not_in 5</c> allow anything.
     /// </summary>
     public static bool Contains(JsonValue haystack, JsonValue needle) => haystack switch
     {
         JsonString text => needle is JsonString part && text.Value.Contains(part.Value, StringComparison.Ordinal),
         JsonArray list => list.Items.Any(item => AreEqual(item, needle)),
         JsonObject map => needle is JsonString key && map.Contains(key.Value),
-        _ => throw new InvalidOperationException(
-            $"TypeError: argument of type '{PythonCoercion.TypeName(haystack)}' is not iterable"),
+        _ => throw new UnsupportedPredicateException("an in/not_in predicate needs a list, object or string value"),
     };
 
     /// <summary>A JSON number or boolean as an exact comparable value; booleans are 0 and 1.</summary>

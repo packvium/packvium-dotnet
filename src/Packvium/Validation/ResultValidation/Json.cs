@@ -187,6 +187,18 @@ internal static class Json
     public static bool EqualsInt(JsonValue value, BigInteger number) =>
         Number.Of(value) is { } read && read.CompareTo(Number.Integer(number)) == 0;
 
+    /// <summary>
+    /// An integer request field judged by value, as every engine admits it: <c>2.0</c> is <c>2</c>,
+    /// and a fraction, text or boolean is refused rather than counted with.
+    /// </summary>
+    public static JsonValue WholeField(JsonValue owner, string key, JsonValue fallback, string where) => Get(owner, key) switch
+    {
+        JsonNull => fallback,
+        JsonInteger integer => integer,
+        JsonFloat number when double.IsInteger(number.Value) => new JsonInteger(new BigInteger(number.Value)),
+        _ => throw MalformedResultException.ShapeBreak($"{where}.{key} must be an integer"),
+    };
+
     /// <summary><c>value == text</c>.</summary>
     public static bool IsText(JsonValue value, string text) => value is JsonString read && read.Value == text;
 

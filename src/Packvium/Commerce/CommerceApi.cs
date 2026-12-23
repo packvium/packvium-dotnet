@@ -76,6 +76,10 @@ public static class CommerceApi
                 : PolicyRegistry.Decide(PinnedRules(loaded.Policies, fields.Require("rule_versions")), scopeText, context);
             return Ok("decision", DecisionPayload(decision));
         }
+        catch (UnsupportedPredicateException error)
+        {
+            throw new CommerceInputException($"document.policy_rules: {error.Message}");
+        }
         catch (RejectionException rejection)
         {
             return Rejected(rejection);

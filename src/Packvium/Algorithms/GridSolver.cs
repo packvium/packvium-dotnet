@@ -76,7 +76,7 @@ public sealed class GridSolver : ISingleContainerSolver
             stats.CandidatePointsConsidered += total;
             stats.CandidatesEvaluated += total;
             stats.PlacementsAttempted += total;
-            return new SingleContainerSolution(state, [.. items.Skip(total)]);
+            return new SingleContainerSolution(state, [.. items.Skip(total)], DominantLattice: true);
         }
         var placed = PlaceLattice(state, items, total, layout, clearance, stats, deadline);
         if (prototype.Group is not null && placed < items.Count)
@@ -172,8 +172,10 @@ public sealed class GridSolver : ISingleContainerSolver
             var inner = container.InnerDimensions;
             var nx = inner.Length.Ticks / envelope.Length.Ticks;
             var ny = inner.Width.Ticks / envelope.Width.Ticks;
-            var layerStep = envelope.Height.Ticks - nestingTicks;
-            var nz = Nesting.ColumnLayers(inner.Height.Ticks, envelope.Height.Ticks, nestingTicks);
+            // Turned no taller than its nesting height, an item sinks into nothing: a plain stack.
+            var sink = nestingTicks < envelope.Height.Ticks ? nestingTicks : 0;
+            var layerStep = envelope.Height.Ticks - sink;
+            var nz = Nesting.ColumnLayers(inner.Height.Ticks, envelope.Height.Ticks, sink);
             if (singleLayer)
             {
                 nz = Math.Min(nz, 1);
@@ -206,7 +208,7 @@ public sealed class GridSolver : ISingleContainerSolver
             var score = SortKey.Of(-capacity, envelope.Volume, rotation.Value());
             if (best is null || score < best.Value.Score)
             {
-                best = (score, new Layout(rotation, physical, envelope, nx, ny, layerStep, nestingTicks, capacity));
+                best = (score, new Layout(rotation, physical, envelope, nx, ny, layerStep, sink, capacity));
             }
         }
         return best!.Value.Layout;

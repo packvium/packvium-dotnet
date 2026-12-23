@@ -24,6 +24,42 @@ internal static class ContainerCheck
     /// O(p² · h) for p placements, h the cost of one hull overlap test (constant for boxes), plus
     /// the support and unloading checks of <see cref="Stacking"/>.
     /// </summary>
+    /// <summary>
+    /// A reported <c>gross_weight</c> is the container's tare plus what it holds. The billed weight
+    /// of the shipping objectives is read from it, so a wrong one would carry a wrong score. O(p).
+    /// </summary>
+    public static void CheckGrossWeight(JsonValue packed, ContainerSpec spec, Ordered<ItemSpec> items, List<ResultIssue> issues)
+    {
+        var reported = Json.Get(packed, "gross_weight");
+        if (reported is JsonNull)
+        {
+            return;
+        }
+        var computed = spec.TareWeight + MadeToMeasure.Payload(packed, items);
+        var ticks = Json.Get(reported, "ticks");
+        if (!Json.EqualsInt(ticks, computed))
+        {
+            issues.Add(Issues.Of("gross_weight_mismatch",
+                $"{PyFormat.Str(Json.At(packed, "id"))}: reported {PyFormat.Str(ticks)}, computed {PyFormat.Int(computed)}"));
+        }
+    }
+
+    /// <summary>
+    /// No two containers carry one id: a group split over two of them would read as together. One that
+    /// states none is judged as before, by the ids of its placements. O(c).
+    /// </summary>
+    public static void CheckIds(JsonValue result, List<ResultIssue> issues)
+    {
+        var seen = new HashSet<string>(System.StringComparer.Ordinal);
+        foreach (var container in Json.Items(Json.At(result, "containers"), "containers"))
+        {
+            if (Json.Get(container, "id") is JsonString { Value: var id } && !seen.Add(id))
+            {
+                issues.Add(Issues.Of("duplicate_container_id", $"{id}"));
+            }
+        }
+    }
+
     public static void Check(JsonValue packed, ContainerSpec spec, RequestContext context, Ratio globalSupport, List<ResultIssue> issues)
     {
         var placements = Json.Items(Json.At(packed, "placements"), "placements");

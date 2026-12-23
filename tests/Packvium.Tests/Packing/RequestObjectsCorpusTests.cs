@@ -49,6 +49,13 @@ public sealed class RequestObjectsCorpusTests
         ["obstacle-additional-origin-zero"] = NoPoint,
         ["obstacle-additional-origin-nonempty-list"] = NoPoint,
         ["obstacle-additional-origin-empty-string"] = NoPoint,
+        ["axles-not-list"] = "a Container holds its axles as a pair of Axle",
+        ["axles-empty"] = "a Container holds its axles as a pair of Axle",
+        ["axles-one"] = "a Container holds its axles as a pair of Axle",
+        ["axles-three"] = "a Container holds its axles as a pair of Axle",
+        ["axles-entry-not-object"] = "an axle that is not an object is not an Axle",
+        ["axles-position-missing"] = "Axle requires a position",
+        ["axles-position-null"] = "Axle requires a position",
         ["obstacle-additional-boxes-not-list"] = "an Obstacle holds its additional boxes as a sequence",
         ["item-side-whole-beyond-exact"] = SixtyFourBit,
         ["item-side-beyond-native-integers"] = SixtyFourBit,
@@ -230,7 +237,7 @@ public sealed class RequestObjectsCorpusTests
     };
 
     /// <summary>Pinned, so the skip set cannot grow without this line changing too.</summary>
-    private const int Skipped = 174;
+    private const int Skipped = 181;
 
     private sealed record Refusal(Exception? Error, string Stage);
 

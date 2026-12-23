@@ -66,6 +66,13 @@ public static class ObjectiveBounds
         ["lowest_landed_cost"] = [At(0), new(0, Term.LandedCharge), At(1), At(3), At(4)],
     };
 
+    /// <summary>
+    /// Whether <paramref name="position"/> of a covered <paramref name="objective"/>'s score only
+    /// ranks packings of equal count and cost: unused volume or stack height. O(1).
+    /// </summary>
+    internal static bool IsGeometricTieBreak(string objective, int position) =>
+        ObjectiveOrders[objective][position] is { Term: Term.Position, Position: 3 or 4 };
+
     /// <summary>The objectives whose own key is what a carrier bills, which needs the configuration as well as the request.</summary>
     private static readonly string[] BilledObjectives = ["shipping_cost", "lowest_landed_cost"];
 

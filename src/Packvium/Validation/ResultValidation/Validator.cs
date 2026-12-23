@@ -50,6 +50,7 @@ internal static class Validator
         CheckContainerCounts(validated, configuration, containers, issues);
 
         RequestRules.CheckFixedPlacements(request, validated, unit, issues);
+        ContainerCheck.CheckIds(validated, issues);
         PlacementIds.Check(result, issues);
         RequestRules.CheckGroups(request, validated, issues);
         RequestRules.CheckSolverSelection(request, validated, issues);
@@ -99,6 +100,10 @@ internal static class Validator
             {
                 fabricated.Set(Json.At(packed, "id"), spec);
             }
+            else
+            {
+                ContainerCheck.CheckGrossWeight(packed, spec, context.Items, issues);
+            }
             ContainerCheck.Check(packed, spec, context, globalSupport, issues);
             PolicyCheck.Check(packed, spec, context.Items, policyRules, issues);
             Extents.CheckAchievedExtent(packed, spec, context.Clearance, issues);
@@ -127,7 +132,7 @@ internal static class Validator
                 issues.Add(Issues.Of("container_inventory_exceeded", $"{PyFormat.Str(containerType)}: used {count}, available {PyFormat.Str(quantity)}"));
             }
         }
-        var limit = Json.Get(configuration, "max_containers");
+        var limit = Json.WholeField(configuration, "max_containers", JsonNull.Instance, "configuration");
         if (limit is not JsonNull && Json.CompareInt(limit, opened.Length) < 0)
         {
             issues.Add(Issues.Of("max_containers_exceeded", $"{opened.Length} containers opened, limit {PyFormat.Str(limit)}"));
