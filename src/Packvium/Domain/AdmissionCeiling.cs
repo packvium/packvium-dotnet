@@ -71,19 +71,19 @@ internal static class AdmissionCeiling
 
     /// <summary>
     /// Every item's weight times its quantity, plus the heaviest tare: no container's gross weight can
-    /// pass the ceiling. Each term is non-negative, so the sum stops at the first one past it and never
-    /// leaves 128 bits. O(items + containers).
+    /// pass the ceiling. A made-to-measure container's tare is its largest box's, which 64 bits
+    /// cannot always hold, so the sum is exact. O(items + containers).
     /// </summary>
-    public static void TotalWeightTicks(IEnumerable<(long Weight, long Quantity)> items, IEnumerable<long> tares)
+    public static void TotalWeightTicks(IEnumerable<(long Weight, long Quantity)> items, IEnumerable<BigInteger> tares)
     {
-        Int128 total = tares.DefaultIfEmpty(0).Max();
+        var total = tares.DefaultIfEmpty(BigInteger.Zero).Max();
         foreach (var (weight, quantity) in items)
         {
             if (total > MaxWeightTicks)
             {
                 break;
             }
-            total += (Int128)weight * quantity;
+            total += (BigInteger)weight * quantity;
         }
         if (total > MaxWeightTicks)
         {

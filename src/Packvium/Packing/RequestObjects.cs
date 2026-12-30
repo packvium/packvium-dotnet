@@ -48,7 +48,7 @@ internal static class RequestObjects
         RequireUniqueIds(containers.Select(container => container.Id), "containers");
         CheckRoutesBesidePallets(items, containers);
         AdmissionCeiling.TotalWeightTicks(items.Select(item => (item.Weight.Ticks, (long)item.Quantity)),
-            containers.Select(container => container.TareWeight.Ticks));
+            containers.Select(HeaviestTare));
         AdmissionCeiling.TotalMoneyMinor(items.Aggregate(System.Numerics.BigInteger.Zero, (sum, item) => sum + item.Quantity),
             containers.Select(ContainerMoney));
         AdmissionCeiling.TotalItemUnits(items.Select(item => (long)item.Quantity));
@@ -80,9 +80,14 @@ internal static class RequestObjects
                 Triple.Of(container.InnerDimensions),
                 container.OuterDimensions is { } outer ? Triple.Of(outer) : null,
                 container.PalletOverhangLimit?.Length.Ticks ?? 0, container.PalletOverhangLimit?.Width.Ticks ?? 0,
-                container.TareWeight.Ticks)),
+                (long)HeaviestTare(container))),
             config.MaxContainers);
     }
+
+    /// <summary>The declared tare, or with a machine its largest box's, as the JSON rules read it. O(1).</summary>
+    private static System.Numerics.BigInteger HeaviestTare(Container container) =>
+        container.MadeToMeasure?.BoxTareTicks(container.TareWeight.Ticks, Triple.Of(container.InnerDimensions))
+        ?? container.TareWeight.Ticks;
 
     /// <summary>
     /// A container type's quantity, its cost (the made-to-measure price of its largest box when it

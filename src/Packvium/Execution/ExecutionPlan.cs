@@ -284,11 +284,15 @@ public static class ExecutionPlan
     /// <summary>
     /// A score entry or a coordinate in ticks, refused unless it is a JSON integer. Truncating
     /// <c>12.7</c> to 12 would reference a placement the result does not hold, so nothing is
-    /// coerced: a float, even a whole one, a string, a boolean and null are all refused. O(1).
+    /// coerced: a fraction, a string, a boolean and null are all refused. A whole float (<c>12.0</c>)
+    /// is that integer, because JavaScript cannot tell the two apart once the text is parsed. O(1).
     /// </summary>
-    private static BigInteger ExactInteger(JsonValue value, string what) => value is JsonInteger integer
-        ? integer.Value
-        : throw new ExecutionPlanException($"{what} must be an exact integer, got {PythonRepr.Repr(new JsonString(PythonRepr.Str(value)))}");
+    private static BigInteger ExactInteger(JsonValue value, string what) => value switch
+    {
+        JsonInteger integer => integer.Value,
+        JsonFloat when JsonValues.WholeNumber(value) is { } whole => whole,
+        _ => throw new ExecutionPlanException($"{what} must be an exact integer, got {PythonRepr.Repr(new JsonString(PythonRepr.Str(value)))}"),
+    };
 
     /// <summary><c>list(value or ())</c> over a JSON array; anything else a result cannot hold there is refused.</summary>
     private static ImmutableArray<JsonValue> Sequence(JsonValue? value) => value switch

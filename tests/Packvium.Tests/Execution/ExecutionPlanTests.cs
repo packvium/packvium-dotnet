@@ -160,7 +160,7 @@ public sealed partial class ExecutionPlanTests
     /// </summary>
     [Theory]
     [InlineData("12.7", "position.x.ticks must be an exact integer, got '12.7'")]
-    [InlineData("12.0", "position.x.ticks must be an exact integer, got '12.0'")]
+    [InlineData("9007199254740992.0", "position.x.ticks must be an exact integer, got '9007199254740992.0'")]
     [InlineData("\"12.5\"", "position.x.ticks must be an exact integer, got '12.5'")]
     [InlineData("true", "position.x.ticks must be an exact integer, got 'True'")]
     [InlineData("null", "position.x.ticks must be an exact integer, got 'None'")]
@@ -169,6 +169,19 @@ public sealed partial class ExecutionPlanTests
         var placement = Json(Placement("cube", 0).Replace("\"ticks\":0", $"\"ticks\":{ticks}", StringComparison.Ordinal));
         var error = Assert.Throws<ExecutionPlanException>(() => ExecutionPlan.PlacementReference(0, placement));
         Assert.Equal(message, error.Message);
+    }
+
+    /// <summary>A whole number written as a float is that integer, up to 2^53 - 1.</summary>
+    [Theory]
+    [InlineData("12.0", 12L)]
+    [InlineData("1.2e1", 12L)]
+    [InlineData("-0.0", 0L)]
+    [InlineData("9007199254740991.0", 9007199254740991L)]
+    public void AWholeFloatCoordinateIsThatInteger(string ticks, long expected)
+    {
+        var placement = Json(Placement("cube", 0).Replace("\"ticks\":0", $"\"ticks\":{ticks}", StringComparison.Ordinal));
+        var position = (JsonObject)ExecutionPlan.PlacementReference(0, placement).Require("position_ticks");
+        Assert.Equal(expected, (long)((JsonInteger)position.Require("x")).Value);
     }
 
     [Theory]

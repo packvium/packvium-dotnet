@@ -63,6 +63,30 @@ public sealed class Release16BehaviourTests
         Assert.False(AxleLoad.AdmitsAlone(axles, 0, 100, 1, 110));
     }
 
+    /// <summary>: a light item beside a heavy tare balances past 64 bits, which lies outside any container.</summary>
+    [Fact]
+    public void AnAxleOriginPastSixtyFourBitsIsHeldAtTheNearestOne()
+    {
+        var limit = new Weight(1);
+        var length = Length.Mm("100000").Ticks;
+        var tare = Weight.Parse("5000000 kg").Ticks;
+        var front = (new Axle(new Length(0), limit), new Axle(new Length(length), null));
+        Assert.Equal([long.MaxValue], AxleLoad.BalancedOrigins(front, [], tare * 1000, length, 1, 10));
+        var rear = (new Axle(new Length(0), null), new Axle(new Length(length), limit));
+        Assert.Equal([long.MinValue], AxleLoad.BalancedOrigins(rear, [], tare * 1000, length, 1, 10));
+    }
+
+    /// <summary>: a cut box carries its board already, so more than half the weight range is not counted twice.</summary>
+    [Fact]
+    public void ACutBoxHeavierThanHalfTheWeightRangeIsAnswered()
+    {
+        var side = Length.Mm("1000").Ticks;
+        var machine = new MadeToMeasure(new Triple(side, side, side), new Triple(1, 1, 1), 0, 10L * 100_000_000_000_000_000);
+        var cut = new Container("machine", Dimensions.Mm("1000", "1000", "1000"), madeToMeasure: machine)
+            .Fabricate(new Triple(side, side, side));
+        Assert.Equal(6_000_000_000_000_000_000, cut.TareWeight.Ticks);
+    }
+
     private const string SimilarBoxes = """
         "units": {"length": "cm"},
         "items": [{"id": "b1", "dimensions": {"length": "35", "width": "25", "height": "14"}},
