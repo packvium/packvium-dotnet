@@ -368,9 +368,10 @@ public sealed class FixedPlacementTests
         var nulled = Fixed();
         nulled.Remove(key);
         nulled[key] = null;
-        var absent = Pack(Request(placements: [stated]));
+        var absent = Pack(Request(placements: [stated], configuration: EffortBound()));
         Assert.NotEqual("error", Text(absent, "status"));
-        Assert.Equal(WithoutDurations(absent), WithoutDurations(Pack(Request(placements: [nulled]))));
+        Assert.Equal(WithoutDurations(absent),
+            WithoutDurations(Pack(Request(placements: [nulled], configuration: EffortBound()))));
     }
 
     [Fact]

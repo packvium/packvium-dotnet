@@ -381,7 +381,7 @@ public sealed class Container
             RequirePalletFields(doors);
         }
         MadeToMeasure?.Admits(Triple.Of(InnerDimensions));
-        MadeToMeasure?.RequireSixtyFourBitBox(Triple.Of(InnerDimensions), CostMinor, TareWeight.Ticks);
+        MadeToMeasure?.RequireSixtyFourBitSizeAndPrice(Triple.Of(InnerDimensions), CostMinor);
         if (ExactQuantity is <= 0)
         {
             throw new ObjectRefusal("below_minimum", "container quantity must be positive");

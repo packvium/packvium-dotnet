@@ -35,9 +35,9 @@ public sealed class CommerceDocument
         var payload = Mapping(document, "document");
         Keys(payload, "document", [], ["tariffs", "policy_rules", "catalogs"]);
         return new CommerceDocument(
-            LoadTariffs(payload.Get("tariffs") ?? None),
-            LoadPolicyRules(payload.Get("policy_rules") ?? None),
-            LoadCatalogs(payload.Get("catalogs") ?? None));
+            LoadTariffs(Default(payload, "tariffs", None)),
+            LoadPolicyRules(Default(payload, "policy_rules", None)),
+            LoadCatalogs(Default(payload, "catalogs", None)));
     }
 
     // ---------------------------------------------------------------------------- tariffs

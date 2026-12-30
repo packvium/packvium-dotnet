@@ -105,7 +105,7 @@ public static class RequestRules
             CheckContainer(containers.Items[index], JsonPointer.Of("containers", index), unit, (currency as JsonString)?.Value);
         }
         RequireUniqueIds(containers, "containers");
-        TotalWeight(items, containers);
+        TotalWeight(items, containers, unit);
         TotalMoney(items, containers, unit);
         AdmissionCeiling.TotalItemUnits(items.Items.Select(
             raw => (long)(JsonValues.WholeNumber(((JsonObject)raw).GetPresent("quantity")) ?? 1)));
@@ -560,14 +560,28 @@ public static class RequestRules
     /// The total over the raw request, once every item and container has passed its own rules. An
     /// absent or null quantity counts once: the reference fails outright on a null one.
     /// </summary>
-    private static void TotalWeight(JsonArray items, JsonArray containers)
+    private static void TotalWeight(JsonArray items, JsonArray containers, string unit)
     {
-        static long WeightOf(JsonObject holder, string name) =>
-            holder.GetPresent(name) is { } value ? Measures.Weight(value).Ticks : 0;
         AdmissionCeiling.TotalWeightTicks(
             items.Items.Select(raw => (JsonObject)raw)
                 .Select(item => (WeightOf(item, "weight"), JsonValues.WholeNumber(item.GetPresent("quantity")) ?? 1)),
-            containers.Items.Select(raw => WeightOf((JsonObject)raw, "tare_weight")));
+            containers.Items.Select(raw => HeaviestTare((JsonObject)raw, unit)));
+    }
+
+    private static long WeightOf(JsonObject holder, string name) =>
+        holder.GetPresent(name) is { } value ? Measures.Weight(value).Ticks : 0;
+
+    /// <summary>
+    /// The most one container of this type can weigh empty, in ticks: its declared tare, and with a
+    /// machine the board of its largest box as well. O(1).
+    /// </summary>
+    private static BigInteger HeaviestTare(JsonObject container, string unit)
+    {
+        var declared = WeightOf(container, "tare_weight");
+        return container.GetPresent("made_to_measure") is JsonObject machine
+            ? Domain.MadeToMeasure.BoxTareTicksFor(WeightOf(machine, "tare_per_square_metre"), declared,
+                Ticks(container.Require("inner_dimensions"), unit))
+            : declared;
     }
 
     /// <summary>
@@ -629,7 +643,7 @@ public static class RequestRules
         Triple? outer = container.GetPresent("outer_dimensions") is { } declared ? Ticks(declared, unit) : null;
         return new AdmissionCeiling.BilledContainer(JsonValues.WholeNumber(container.GetPresent("quantity")),
             Ticks(container.Require("inner_dimensions"), unit), outer, overhangLength, overhangWidth,
-            container.GetPresent("tare_weight") is { } tare ? Measures.Weight(tare).Ticks : 0);
+            (long)HeaviestTare(container, unit));
     }
 
     private static (BigInteger? Quantity, BigInteger Cost, BigInteger Landed) ContainerMoney(JsonObject container, string unit)

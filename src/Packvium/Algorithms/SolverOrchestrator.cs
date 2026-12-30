@@ -46,6 +46,9 @@ public sealed class SolverOrchestrator(
     /// </summary>
     internal const long BlockStartScanLimit = 2_000_000;
 
+    /// <summary>Container types a round of finishing an order may try.</summary>
+    private const int FinishingTypes = 8;
+
     private sealed record Start(ISingleContainerSolver Solver, string OrderName, ImmutableArray<ItemInstance> Order);
 
     /// <summary>
@@ -511,7 +514,195 @@ public sealed class SolverOrchestrator(
                 [.. items.Select(item => UnpackedFor(item, containers, config, true))], new SearchStats(), true));
             finished.Add(new StartRecord(fallbackId, true, true, false, GlobalDeadlineReached: globalDeadline));
         }
+        else if (config.EffortBudget is { } effortBudget)
+        {
+            var best = BestAnswer(results, config);
+            results[best] = FinishedOrder(results[best], containers, config, deadline, preloaded.Length, effortBudget);
+        }
         return new PortfolioRun([.. results], [.. finished]);
+    }
+
+    /// <summary>The answer the ranking would put first: by the objective, then start id; the earliest on a tie. O(r) scores.</summary>
+    private static int BestAnswer(List<RawSolution> results, PackingConfig config) =>
+        Enumerable.Range(0, results.Count)
+            .OrderBy(index => ScorePlan(results[index], config))
+            .ThenBy(index => results[index].SolverName, Units.CodePointComparer.Instance)
+            .First();
+
+    private static ScoreVector ScorePlan(RawSolution solution, PackingConfig config) =>
+        ScorePlan(solution.Containers, [.. solution.Unpacked.Select(unpacked => unpacked.Instance)], config);
+
+    /// <summary>
+    /// <paramref name="raw"/> with its leftover units placed, when the effort budget cut it
+    ///. A budget spent choosing among container types leaves units behind that a few
+    /// more placements would ship. This step does not choose: it tops up the container opened last,
+    /// unless that is one of the <paramref name="fixedCount"/>, then opens further ones, trying at
+    /// most <see cref="FinishingTypes"/> types a round. It runs on the portfolio's best answer
+    /// only, so a start that packed everything is never replaced, and spends at most the start's
+    /// budget once more. That work is outside the reported counters, which stay within the
+    /// caller's limits, and the answer still says the budget stopped the search. A container
+    /// its rate table cannot price is never kept: it would turn a shippable answer into a refusal.
+    /// </summary>
+    private RawSolution FinishedOrder(RawSolution raw, ImmutableArray<Container> containers, PackingConfig config,
+        Deadline deadline, int fixedCount, EffortBudget effortBudget)
+    {
+        if (raw.Unpacked.IsEmpty || !raw.EffortLimitReached)
+        {
+            return raw;
+        }
+        var stats = new SearchStats();
+        var solver = new ExtremePointSolver(customConstraints);
+        ImmutableArray<ItemInstance> leftover = [.. raw.Unpacked.Select(unpacked => unpacked.Instance)];
+        var finishing = new Finishing(solver, StartConfig(new Start(solver, "volume:greedy", leftover), config),
+            stats, deadline.WithEffort(effortBudget, stats));
+        var packed = raw.Containers.ToList();
+        var remaining = VolumeOrdered(leftover, finishing.Config);
+        if (packed.Count > fixedCount)
+        {
+            remaining = TopUp(finishing, packed, remaining, containers);
+        }
+        remaining = OpenFurther(finishing, packed, remaining, containers);
+        if (ScorePlan(packed, remaining, finishing.Config) >= ScorePlan(raw, finishing.Config))
+        {
+            return raw;
+        }
+        var stated = raw.Unpacked.ToDictionary(unpacked => unpacked.Instance.Id, StringComparer.Ordinal);
+        return raw with
+        {
+            Containers = [.. packed],
+            Unpacked =
+            [
+                .. remaining.Select(unit => stated.GetValueOrDefault(unit.Id) ?? new UnpackedItem(unit, "effort_limit")),
+            ],
+            Exhaustive = false,
+        };
+    }
+
+    /// <summary>What the finishing step searches with: a greedy plan on a budget of its own.</summary>
+    private sealed record Finishing(ISingleContainerSolver Solver, PackingConfig Config, SearchStats Stats,
+        Deadline Budget);
+
+    /// <summary>One container's finishing trial, or null where the budget is spent, nothing was placed or it has no price.</summary>
+    private SingleContainerSolution? Filled(Finishing finishing, Container container, int sequence,
+        ImmutableArray<ItemInstance> units)
+    {
+        if (finishing.Budget.Expired)
+        {
+            return null;
+        }
+        try
+        {
+            var (one, _) = Trial(finishing.Solver, container, sequence, units, finishing.Config, finishing.Stats,
+                finishing.Budget);
+            var kept = one.State.PlacementCount > 0
+                && ObjectiveScorers.UnpriceableContainer([PackedState(one.State).Item1], finishing.Config) is null;
+            return kept ? one : null;
+        }
+        catch (TimeLimitReachedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Repacks the last container with the leftover units too, keeping it only if it then holds more.</summary>
+    private ImmutableArray<ItemInstance> TopUp(Finishing finishing, List<PackedContainer> packed,
+        ImmutableArray<ItemInstance> remaining, ImmutableArray<Container> containers)
+    {
+        var last = packed[^1];
+        var declared = containers.First(container => container.Id == last.Container.Id);
+        var held = last.ExpandPlacements().Select(placement => placement.Instance).ToList();
+        var units = VolumeOrdered([.. held, .. remaining], finishing.Config);
+        if (Filled(finishing, declared, last.Sequence, units) is not { } one || one.State.PlacementCount <= held.Count)
+        {
+            return remaining;
+        }
+        var (committed, ids) = PackedState(one.State);
+        packed[^1] = committed;
+        return [.. units.Where(unit => !ids.Contains(unit.Id))];
+    }
+
+    /// <summary>Opens further containers, each round the trial the greedy plan would keep, until none places a unit.</summary>
+    private ImmutableArray<ItemInstance> OpenFurther(Finishing finishing, List<PackedContainer> packed,
+        ImmutableArray<ItemInstance> remaining, ImmutableArray<Container> containers)
+    {
+        var config = finishing.Config;
+        var maximum = config.MaxContainers ?? (long)packed.Count + remaining.Length;
+        while (!remaining.IsEmpty && packed.Count < maximum)
+        {
+            (SortKey Score, SingleContainerSolution Solution)? best = null;
+            foreach (var container in FinishingCandidates(remaining, containers, OpenedByType(packed), config))
+            {
+                var sequence = 1 + packed.Where(box => box.Container.Id == container.Id)
+                    .Select(box => box.Sequence).DefaultIfEmpty(0).Max();
+                if (Filled(finishing, container, sequence, remaining) is not { } one)
+                {
+                    continue;
+                }
+                var score = RoundScore(one, remaining.Length, config);
+                if (best is null || score < best.Value.Score)
+                {
+                    best = (score, one);
+                }
+                if (one.State.PlacementCount == remaining.Length)
+                {
+                    break;
+                }
+            }
+            if (best is not { } winner)
+            {
+                break;
+            }
+            var (committed, ids) = PackedState(winner.Solution.State);
+            packed.Add(committed);
+            remaining = [.. remaining.Where(unit => !ids.Contains(unit.Id))];
+        }
+        return remaining;
+    }
+
+    /// <summary>Largest first, behind the lead keys every ordering starts with.</summary>
+    private static ImmutableArray<ItemInstance> VolumeOrdered(IEnumerable<ItemInstance> units, PackingConfig config) =>
+        [.. units.OrderBy(unit => Ordering.Key(unit, config, -unit.Dimensions.Volume, -unit.Dimensions.MaxEdge,
+            -unit.Weight.Ticks, unit.Id))];
+
+    /// <summary>
+    /// The container types worth a trial for these units: the cheapest that could hold them all by
+    /// size, volume and weight, then the roomiest that could. Where none could, the roomiest that
+    /// hold any unit. For u units, T types and d distinct items,
+    /// expected O(u + T log(T+1) + T*d) with bounded eligibility checks.
+    /// </summary>
+    private static List<Container> FinishingCandidates(IReadOnlyList<ItemInstance> units,
+        IReadOnlyList<Container> containers, Dictionary<string, int> opened, PackingConfig config)
+    {
+        var distinct = units.DistinctBy(unit => unit.Item.Id, StringComparer.Ordinal).ToList();
+        var volume = units.Aggregate(Int128.Zero, (sum, unit) => sum + Nesting.ItemOccupiedVolume(unit));
+        // 128 bits: a total past 64 is past every payload a container may state.
+        var weight = units.Aggregate(Int128.Zero, (sum, unit) => sum + unit.Weight.Ticks);
+
+        // Whether this unit may go into this container type and fits it empty in an allowed rotation.
+        bool Holds(Container container, ItemInstance unit) =>
+            (unit.Item.EligibleContainerTags.Count == 0 || unit.Item.EligibleContainerTags.Overlaps(container.Tags))
+            && unit.Dimensions.UniqueRotations(unit.Item.AllowedRotations)
+                .Any(pair => FitsAlone(container, pair.Dimensions.Expand(config.Clearance)));
+
+        bool CouldHoldAll(Container container) =>
+            container.InnerDimensions.Volume >= volume
+            && (container.MaxPayload is not { } payload || payload.Ticks >= weight)
+            && distinct.All(unit => Holds(container, unit));
+
+        var inStock = containers.Where(container => container.Quantity is not { } quantity
+            || opened.GetValueOrDefault(container.Id) < quantity).ToList();
+        var roomiest = inStock.OrderBy(c => SortKey.Of(-c.InnerDimensions.Volume, c.CostMinor, c.Id)).ToList();
+        var chosen = CostOrder(inStock).Where(CouldHoldAll).Take(FinishingTypes - 1).ToList();
+        if (chosen.Count == 0)
+        {
+            return [.. roomiest.Where(container => distinct.Any(unit => Holds(container, unit))).Take(FinishingTypes)];
+        }
+        var mostRoom = roomiest.First(CouldHoldAll);
+        if (!chosen.Contains(mostRoom))
+        {
+            chosen.Add(mostRoom);
+        }
+        return chosen;
     }
 
     private UnpackedItem UnpackedFor(ItemInstance instance, IReadOnlyList<Container> containers, PackingConfig config,

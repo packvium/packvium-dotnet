@@ -110,14 +110,29 @@ public sealed record MadeToMeasure
     /// </summary>
     public void RequireSixtyFourBitBox(Triple maximum, long feeMinor, long declaredTare)
     {
-        var outer = (BigInteger)Math.Max(maximum.Length, Math.Max(maximum.Width, maximum.Height))
-                    + Math.Max(OuterAllowance.Length, Math.Max(OuterAllowance.Width, OuterAllowance.Height));
-        if (outer > long.MaxValue || BoxCostMinor(feeMinor, maximum) > long.MaxValue
-            || BoxTareTicks(declaredTare, maximum) > long.MaxValue)
+        RequireSixtyFourBitSizeAndPrice(maximum, feeMinor);
+        if (BoxTareTicks(declaredTare, maximum) > long.MaxValue)
         {
-            throw new ObjectRefusal("invalid_value", "made_to_measure prices, weighs or sizes the largest box past 64 bits");
+            throw PastSixtyFourBits();
         }
     }
+
+    /// <summary>
+    /// <see cref="RequireSixtyFourBitBox"/> without the weight, which the request rules refuse together
+    /// with the items': a cut box keeps its machine and already carries its board. O(1).
+    /// </summary>
+    internal void RequireSixtyFourBitSizeAndPrice(Triple maximum, long feeMinor)
+    {
+        var outer = (BigInteger)Math.Max(maximum.Length, Math.Max(maximum.Width, maximum.Height))
+                    + Math.Max(OuterAllowance.Length, Math.Max(OuterAllowance.Width, OuterAllowance.Height));
+        if (outer > long.MaxValue || BoxCostMinor(feeMinor, maximum) > long.MaxValue)
+        {
+            throw PastSixtyFourBits();
+        }
+    }
+
+    private static ObjectRefusal PastSixtyFourBits() =>
+        new("invalid_value", "made_to_measure prices, weighs or sizes the largest box past 64 bits");
 
     /// <summary>The smallest cuttable size on <paramref name="axis"/> that is at least <paramref name="value"/>.</summary>
     public long Grid(int axis, long value)
@@ -150,9 +165,14 @@ public sealed record MadeToMeasure
 
     public BigInteger BoxCostMinor(long feeMinor, Triple sides) => BoxCostMinorFor(CostPerSquareMetreMinor, feeMinor, sides);
 
-    /// <summary>The fabricated box's weight: the declared tare plus its board, rounded up.</summary>
-    public BigInteger BoxTareTicks(long declaredTare, Triple sides) =>
-        declaredTare + PerSquareMetre(TarePerSquareMetre, SurfaceArea(sides));
+    /// <summary>
+    /// A box's weight: the declared tare plus its board at <paramref name="rate"/> ticks per square
+    /// metre, rounded up. Weight grows with every side, so the machine maximum bounds every box it cuts.
+    /// </summary>
+    internal static BigInteger BoxTareTicksFor(long rate, long declaredTare, Triple sides) =>
+        declaredTare + PerSquareMetre(rate, SurfaceArea(sides));
+
+    public BigInteger BoxTareTicks(long declaredTare, Triple sides) => BoxTareTicksFor(TarePerSquareMetre, declaredTare, sides);
 
     /// <summary>The smallest non-negative c with c^3 at least <paramref name="value"/>: doubling, then bisection. O(log value).</summary>
     public static BigInteger CubeRootCeiling(BigInteger value)

@@ -60,6 +60,7 @@ public sealed class RequestObjectsCorpusTests
         ["item-side-whole-beyond-exact"] = SixtyFourBit,
         ["item-side-beyond-native-integers"] = SixtyFourBit,
         ["item-side-vast-mixed-fraction"] = SixtyFourBit,
+        ["item-length-fraction-far-longer-numerator"] = SixtyFourBit,
         ["item-side-vast-with-a-unit-suffix"] = SixtyFourBit,
         ["item-side-5000-digits"] = SixtyFourBit,
         ["item-side-5000-digit-numerator"] = SixtyFourBit,
@@ -237,7 +238,7 @@ public sealed class RequestObjectsCorpusTests
     };
 
     /// <summary>Pinned, so the skip set cannot grow without this line changing too.</summary>
-    private const int Skipped = 181;
+    private const int Skipped = 182;
 
     private sealed record Refusal(Exception? Error, string Stage);
 

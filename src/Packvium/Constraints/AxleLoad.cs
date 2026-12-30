@@ -80,16 +80,19 @@ public static class AxleLoad
         {
             var required = checked(2 * total * rear.Position.Ticks - frontLimit.Ticks * denominator - otherDoubledX);
             var doubledCentre = IntMath.CeilDiv(required, itemWeightTicks);
-            origins.Add(IntMath.ToLong(IntMath.CeilDiv(doubledCentre - itemLengthTicks, 2)));
+            origins.Add(Saturated(IntMath.CeilDiv(doubledCentre - itemLengthTicks, 2)));
         }
         if (rear.MaxLoad is { } rearLimit)
         {
             var allowed = checked(rearLimit.Ticks * denominator + 2 * total * front.Position.Ticks - otherDoubledX);
             var doubledCentre = IntMath.FloorDiv(allowed, itemWeightTicks);
-            origins.Add(IntMath.ToLong(IntMath.FloorDiv(doubledCentre - itemLengthTicks, 2)));
+            origins.Add(Saturated(IntMath.FloorDiv(doubledCentre - itemLengthTicks, 2)));
         }
         return origins;
     }
+
+    /// <summary>An origin past 64 bits lies outside every container, so the nearest one says the same.</summary>
+    private static long Saturated(Int128 origin) => (long)Int128.Clamp(origin, long.MinValue, long.MaxValue);
 
     /// <summary>
     /// Whether one item, alone in an empty container, has an x-origin that overloads neither axle.

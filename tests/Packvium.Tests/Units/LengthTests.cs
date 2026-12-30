@@ -46,6 +46,31 @@ public sealed class LengthTests
     public void RefusesWhatTheReferenceRefuses(string text, Type error) =>
         Assert.Throws(error, () => Length.Parse(text));
 
+    /// <summary>Capping each side at 64 digits before the division read 5 mm as 1 mm.</summary>
+    [Theory]
+    [InlineData("", "2", 63, "1", 63, "", 32_000)]
+    [InlineData("", "5", 64, "1", 64, "", 80_000)]
+    [InlineData("", "2", 70, "1", 70, "", 32_000)]
+    [InlineData("", "5", 64, "1", 60, " ticks", 50_000)]
+    [InlineData("", "9", 59, "9", 64, "", 0)]
+    [InlineData("1 ", "1", 70, "2", 70, "", 24_000)]
+    [InlineData("", "15", 70, "1", 71, " ticks", 2)]
+    [InlineData("", "2", 4299, "1", 4299, "", 32_000)]
+    [InlineData("", "1", 0, "1", 5000, "", 0)]
+    [InlineData("", "0", 0, "1", 5000, "", 0)]
+    public void ReadsAFractionWithLongSidesAsItsValue(
+        string whole, string top, int topZeros, string bottom, int bottomZeros, string unit, long ticks) =>
+        Assert.Equal(ticks, Length.Parse(whole + Fraction(top, topZeros, bottom, bottomZeros) + unit).Ticks);
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("1 ")]
+    public void RefusesAFractionWithMoreThan4300DigitsOnASide(string whole) =>
+        Assert.Throws<UnitRefusal>(() => Length.Parse(whole + Fraction("1", 4300, "2", 4300)));
+
+    private static string Fraction(string top, int topZeros, string bottom, int bottomZeros) =>
+        top + new string('0', topZeros) + "/" + bottom + new string('0', bottomZeros);
+
     [Theory]
     [InlineData(Rounding.Floor, new long[] { 0, 1, 2, 2 })]
     [InlineData(Rounding.Ceil, new long[] { 1, 2, 3, 3 })]
